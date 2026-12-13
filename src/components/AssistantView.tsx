@@ -349,10 +349,43 @@ export function AssistantView({
         }),
       });
 
-      const data = await res.json();
+      const rawResponseText = await res.text();
+      let data: {
+        reply?: string;
+        suggestedTransactions?: Array<
+          Omit<SuggestedTransaction, 'localId' | 'selected' | 'saved'>
+        >;
+        error?: string;
+      } = {};
+
+      if (rawResponseText) {
+        try {
+          data = JSON.parse(rawResponseText);
+        } catch {
+          if (res.status === 413) {
+            throw new Error(
+              'O arquivo enviado é muito grande para o servidor. Tente enviar uma imagem menor ou menos páginas.'
+            );
+          }
+          if (res.status === 504) {
+            throw new Error(
+              'A análise demorou mais que o tempo limite do servidor. Tente enviar um arquivo menor.'
+            );
+          }
+          throw new Error(
+            'O servidor retornou uma resposta inesperada. Tente novamente em instantes.'
+          );
+        }
+      }
+
       if (!res.ok) {
         throw new Error(data.error || 'Erro ao consultar o assistente financeiro.');
       }
+
+      const replyText =
+        typeof data.reply === 'string' && data.reply.trim()
+          ? data.reply.trim()
+          : 'Solicitação processada pelo assistente.';
 
       await incrementAiDailyUsage(user.uid, profile);
 
@@ -363,10 +396,10 @@ export function AssistantView({
           user.uid,
           'NEXO IA (Família)',
           'assistant',
-          data.reply
+          replyText
         );
       } else {
-        await addMessageToConversation(user.uid, targetConvId, 'assistant', data.reply);
+        await addMessageToConversation(user.uid, targetConvId, 'assistant', replyText);
       }
 
       if (Array.isArray(data.suggestedTransactions) && data.suggestedTransactions.length > 0) {

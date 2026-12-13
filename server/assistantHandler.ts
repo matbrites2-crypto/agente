@@ -1,12 +1,10 @@
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { Auth, getAuth } from 'firebase-admin/auth';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0764197298';
 
 function resolveFirebaseProjectId(): string {
   if (process.env.FIREBASE_PROJECT_ID) {
@@ -14,36 +12,40 @@ function resolveFirebaseProjectId(): string {
   }
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
-    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve('/var/task', 'firebase-applet-config.json'),
   ];
   for (const configPath of candidates) {
-    if (fs.existsSync(configPath)) {
-      try {
+    try {
+      if (fs.existsSync(configPath)) {
         const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
         if (raw?.projectId) return String(raw.projectId);
-      } catch (err) {
-        console.error('Failed to parse firebase-applet-config.json:', err);
       }
+    } catch (err) {
+      console.error('Failed to parse firebase-applet-config.json:', err);
     }
   }
-  return '';
+  return DEFAULT_FIREBASE_PROJECT_ID;
 }
 
-const projectId = resolveFirebaseProjectId();
-const adminApp =
-  getApps().length > 0
-    ? getApp()
-    : initializeApp(projectId ? { projectId } : undefined);
-const adminAuth = getAuth(adminApp);
+function getFirebaseAdminAuth(): Auth {
+  const projectId = resolveFirebaseProjectId();
+  const adminApp =
+    getApps().length > 0
+      ? getApp()
+      : initializeApp(projectId ? { projectId } : undefined);
+  return getAuth(adminApp);
+}
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+function getGeminiClient(): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 interface RateBucket {
   count: number;
@@ -208,6 +210,7 @@ export async function handleAssistantRequest(
 
     let decodedToken;
     try {
+      const adminAuth = getFirebaseAdminAuth();
       decodedToken = await adminAuth.verifyIdToken(idToken);
     } catch {
       return res.status(401).json({
@@ -393,6 +396,8 @@ ${
 }${safeHistory ? `HISTÓRICO RECENTE DA CONVERSA:\n${safeHistory}\n\n` : ''}SOLICITAÇÃO ATUAL:
 ${effectiveQuestion}`;
 
+    const ai = getGeminiClient();
+
     if (hasAttachments) {
       const parts: Array<
         { inlineData: { mimeType: string; data: string } } | { text: string }
@@ -468,7 +473,7 @@ ${effectiveQuestion}`;
         userCategories
       );
 
-      return res.json({ reply, suggestedTransactions });
+      return res.status(200).json({ reply, suggestedTransactions });
     }
 
     // Standard text-only conversation
@@ -487,7 +492,7 @@ ${effectiveQuestion}`;
       });
     }
 
-    return res.json({ reply, suggestedTransactions: [] });
+    return res.status(200).json({ reply, suggestedTransactions: [] });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Erro interno no servidor';
     console.error('Assistant API error:', message);
