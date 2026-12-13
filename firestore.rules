@@ -1,0 +1,582 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 24 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    function isFamilyMember(familyId) {
+      return isVerifiedUser()
+        && isValidId(familyId)
+        && exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid));
+    }
+
+    function isFamilyOwner(familyId) {
+      return isVerifiedUser()
+        && isValidId(familyId)
+        && get(/databases/$(database)/documents/families/$(familyId)).data.ownerUid == request.auth.uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateString(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonthKey(m) {
+      return m is string && m.size() == 7 && m.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'aiRequestsToday', 'aiLastRequestDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'familyId', 'aiRequestsToday', 'aiLastRequestDate', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && (!('familyId' in data) || data.familyId == '' || isValidId(data.familyId))
+        && data.aiRequestsToday is int
+        && data.aiRequestsToday >= 0
+        && data.aiRequestsToday <= 500
+        && isValidDateString(data.aiLastRequestDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'name', 'type', 'color', 'isDefault', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'type', 'color', 'isDefault', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && data.type in ['income', 'expense']
+        && isValidHexColor(data.color)
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 120
+        && data.amountCents is int
+        && data.amountCents > 0
+        && data.amountCents <= 100000000000
+        && data.type in ['income', 'expense']
+        && isValidId(data.categoryId)
+        && data.categoryName is string
+        && data.categoryName.size() >= 1
+        && data.categoryName.size() <= 40
+        && isValidDateString(data.date)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data, uid) {
+      return data.keys().hasAll(['uid', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'title', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'role', 'content', 'createdAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.role in ['user', 'assistant']
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 8000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFamilyGroup(data, familyId) {
+      return data.keys().hasAll(['familyId', 'name', 'ownerUid', 'inviteCode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['familyId', 'name', 'ownerUid', 'inviteCode', 'createdAt', 'updatedAt'])
+        && data.familyId == familyId
+        && isValidId(data.familyId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && isValidInviteCode(data.inviteCode)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyInvite(data, inviteCode) {
+      return data.keys().hasAll(['inviteCode', 'familyId', 'familyName', 'ownerUid', 'active', 'createdAt'])
+        && data.keys().hasOnly(['inviteCode', 'familyId', 'familyName', 'ownerUid', 'active', 'createdAt'])
+        && data.inviteCode == inviteCode
+        && isValidInviteCode(data.inviteCode)
+        && isValidId(data.familyId)
+        && data.familyName is string
+        && data.familyName.size() >= 1
+        && data.familyName.size() <= 80
+        && data.ownerUid == request.auth.uid
+        && isValidId(data.ownerUid)
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFamilyMember(data, familyId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'familyId', 'displayName', 'email', 'role', 'shareSummary', 'inviteCodeUsed', 'joinedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'familyId', 'displayName', 'email', 'role', 'shareSummary', 'inviteCodeUsed', 'joinedAt', 'updatedAt'
+        ])
+        && data.uid == memberUid
+        && isValidId(data.uid)
+        && data.familyId == familyId
+        && isValidId(data.familyId)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.role in ['owner', 'member']
+        && data.shareSummary is bool
+        && isValidInviteCode(data.inviteCodeUsed)
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMemberSummary(data, familyId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'familyId', 'displayName', 'monthKey', 'monthIncomeCents', 'monthExpenseCents', 'currentBalanceCents', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'familyId', 'displayName', 'monthKey', 'monthIncomeCents', 'monthExpenseCents', 'currentBalanceCents', 'topCategoriesJson', 'updatedAt'
+        ])
+        && data.uid == memberUid
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.familyId == familyId
+        && isValidId(data.familyId)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && isValidMonthKey(data.monthKey)
+        && data.monthIncomeCents is int
+        && data.monthIncomeCents >= 0
+        && data.monthIncomeCents <= 100000000000
+        && data.monthExpenseCents is int
+        && data.monthExpenseCents >= 0
+        && data.monthExpenseCents <= 100000000000
+        && data.currentBalanceCents is int
+        && data.currentBalanceCents >= -100000000000
+        && data.currentBalanceCents <= 100000000000
+        && (!('topCategoriesJson' in data) || (data.topCategoriesJson is string && data.topCategoriesJson.size() <= 2000))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyConversation(data, familyId) {
+      return data.keys().hasAll(['familyId', 'createdByUid', 'createdByName', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['familyId', 'createdByUid', 'createdByName', 'title', 'createdAt', 'updatedAt'])
+        && data.familyId == familyId
+        && isValidId(data.familyId)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string
+        && data.createdByName.size() >= 1
+        && data.createdByName.size() <= 100
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyMessage(data, familyId) {
+      return data.keys().hasAll(['familyId', 'senderUid', 'authorName', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly(['familyId', 'senderUid', 'authorName', 'role', 'content', 'createdAt'])
+        && data.familyId == familyId
+        && isValidId(data.familyId)
+        && data.senderUid == request.auth.uid
+        && isValidId(data.senderUid)
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 100
+        && data.role in ['user', 'assistant']
+        && data.content is string
+        && data.content.size() >= 1
+        && data.content.size() <= 8000
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Personal User Collections
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().aiRequestsToday == 0;
+      allow update: if isOwner(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['familyId', 'updatedAt'])
+            && (
+              incoming().familyId == ''
+              || existsAfter(/databases/$(database)/documents/families/$(incoming().familyId)/members/$(uid))
+            )
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['aiRequestsToday', 'aiLastRequestDate', 'updatedAt'])
+            && (
+              (incoming().aiLastRequestDate != existing().aiLastRequestDate && incoming().aiRequestsToday == 1)
+              || (incoming().aiLastRequestDate == existing().aiLastRequestDate && incoming().aiRequestsToday == existing().aiRequestsToday + 1)
+            )
+          )
+        );
+      allow delete: if false;
+
+      match /categories/{categoryId} {
+        allow get: if isOwner(uid)
+          && isValidId(categoryId)
+          && existing().uid == uid;
+        allow list: if isVerifiedUser()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(uid)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(uid));
+        allow update: if isOwner(uid)
+          && isValidId(categoryId)
+          && isValidCategory(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().isDefault == existing().isDefault
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'color', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(uid));
+        allow delete: if isOwner(uid)
+          && isValidId(categoryId)
+          && existing().uid == uid;
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isOwner(uid)
+          && isValidId(transactionId)
+          && existing().uid == uid;
+        allow list: if isVerifiedUser()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(uid)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && exists(/databases/$(database)/documents/users/$(uid)/categories/$(incoming().categoryId));
+        allow update: if isOwner(uid)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && exists(/databases/$(database)/documents/users/$(uid)/categories/$(incoming().categoryId));
+        allow delete: if isOwner(uid)
+          && isValidId(transactionId)
+          && existing().uid == uid;
+      }
+
+      match /assistantConversations/{conversationId} {
+        allow get: if isOwner(uid)
+          && isValidId(conversationId)
+          && existing().uid == uid;
+        allow list: if isVerifiedUser()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(uid)
+          && isValidId(conversationId)
+          && isValidConversation(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(uid));
+        allow update: if isOwner(uid)
+          && isValidId(conversationId)
+          && isValidConversation(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(uid));
+        allow delete: if isOwner(uid)
+          && isValidId(conversationId)
+          && existing().uid == uid;
+
+        match /messages/{messageId} {
+          allow get: if isOwner(uid)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && existing().uid == uid;
+          allow list: if isVerifiedUser()
+            && isValidId(uid)
+            && isValidId(conversationId)
+            && request.auth.uid == uid
+            && resource.data.uid == request.auth.uid;
+          allow create: if isOwner(uid)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isValidMessage(incoming(), uid)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(uid)/assistantConversations/$(conversationId));
+          allow update: if false;
+          allow delete: if isOwner(uid)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && existing().uid == uid;
+        }
+      }
+    }
+
+    // 5. Family Shared Agent Collections
+    match /familyInvites/{inviteCode} {
+      allow get: if isVerifiedUser() && isValidInviteCode(inviteCode);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidInviteCode(inviteCode)
+        && isValidFamilyInvite(incoming(), inviteCode)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/families/$(incoming().familyId));
+      allow update: if isVerifiedUser()
+        && isValidInviteCode(inviteCode)
+        && isValidFamilyInvite(incoming(), inviteCode)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().familyId == existing().familyId
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'familyName']);
+      allow delete: if isVerifiedUser()
+        && isValidInviteCode(inviteCode)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    match /families/{familyId} {
+      allow get: if isVerifiedUser()
+        && isValidId(familyId)
+        && (existing().ownerUid == request.auth.uid || isFamilyMember(familyId));
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(familyId)
+        && isValidFamilyGroup(incoming(), familyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(familyId)
+        && existing().ownerUid == request.auth.uid
+        && isValidFamilyGroup(incoming(), familyId)
+        && incoming().familyId == existing().familyId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(familyId)
+        && existing().ownerUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get: if isFamilyMember(familyId) && isValidId(memberUid);
+        allow list: if isFamilyMember(familyId)
+          && resource.data.familyId == familyId;
+        allow create: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberUid)
+          && memberUid == request.auth.uid
+          && isValidFamilyMember(incoming(), familyId, memberUid)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().role == 'owner'
+              && getAfter(/databases/$(database)/documents/families/$(familyId)).data.ownerUid == request.auth.uid
+            )
+            || (
+              incoming().role == 'member'
+              && exists(/databases/$(database)/documents/families/$(familyId))
+              && exists(/databases/$(database)/documents/familyInvites/$(incoming().inviteCodeUsed))
+              && get(/databases/$(database)/documents/familyInvites/$(incoming().inviteCodeUsed)).data.familyId == familyId
+              && get(/databases/$(database)/documents/familyInvites/$(incoming().inviteCodeUsed)).data.active == true
+            )
+          );
+        allow update: if isOwner(memberUid)
+          && isFamilyMember(familyId)
+          && isValidFamilyMember(incoming(), familyId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().familyId == existing().familyId
+          && incoming().role == existing().role
+          && incoming().inviteCodeUsed == existing().inviteCodeUsed
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shareSummary', 'updatedAt']);
+        allow delete: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberUid)
+          && (
+            (request.auth.uid == memberUid && existing().role == 'member')
+            || isFamilyOwner(familyId)
+          );
+      }
+
+      match /memberSummaries/{memberUid} {
+        allow get: if isFamilyMember(familyId) && isValidId(memberUid);
+        allow list: if isFamilyMember(familyId)
+          && resource.data.familyId == familyId;
+        allow create: if isOwner(memberUid)
+          && isFamilyMember(familyId)
+          && isValidFamilyMemberSummary(incoming(), familyId, memberUid)
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(memberUid)
+          && isFamilyMember(familyId)
+          && isValidFamilyMemberSummary(incoming(), familyId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().familyId == existing().familyId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'monthKey', 'monthIncomeCents', 'monthExpenseCents', 'currentBalanceCents', 'topCategoriesJson', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(familyId)
+          && isValidId(memberUid)
+          && (request.auth.uid == memberUid || isFamilyOwner(familyId));
+      }
+
+      match /assistantConversations/{conversationId} {
+        allow get: if isFamilyMember(familyId)
+          && isValidId(conversationId)
+          && existing().familyId == familyId;
+        allow list: if isFamilyMember(familyId)
+          && resource.data.familyId == familyId;
+        allow create: if isFamilyMember(familyId)
+          && isValidId(conversationId)
+          && isValidFamilyConversation(incoming(), familyId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isFamilyMember(familyId)
+          && isValidId(conversationId)
+          && isValidFamilyConversation(incoming(), familyId)
+          && incoming().familyId == existing().familyId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+        allow delete: if isFamilyMember(familyId)
+          && isValidId(conversationId)
+          && (existing().createdByUid == request.auth.uid || isFamilyOwner(familyId));
+
+        match /messages/{messageId} {
+          allow get: if isFamilyMember(familyId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && existing().familyId == familyId;
+          allow list: if isFamilyMember(familyId)
+            && isValidId(conversationId)
+            && resource.data.familyId == familyId;
+          allow create: if isFamilyMember(familyId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && isValidFamilyMessage(incoming(), familyId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/families/$(familyId)/assistantConversations/$(conversationId));
+          allow update: if false;
+          allow delete: if isFamilyMember(familyId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && (existing().senderUid == request.auth.uid || isFamilyOwner(familyId));
+        }
+      }
+    }
+  }
+}

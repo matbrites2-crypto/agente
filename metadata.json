@@ -1,0 +1,6 @@
+{
+  "name": "NEXO FINANCE AI",
+  "description": "Plataforma profissional de gestão financeira pessoal multiusuário com inteligência artificial, gráficos interativos, relatórios e controle seguro via Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

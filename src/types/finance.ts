@@ -1,0 +1,247 @@
+export type TransactionType = 'income' | 'expense';
+
+export type AppTab =
+  | 'dashboard'
+  | 'transactions'
+  | 'categories'
+  | 'reports'
+  | 'assistant'
+  | 'family'
+  | 'profile';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  familyId?: string;
+  aiRequestsToday: number;
+  aiLastRequestDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Category {
+  id: string;
+  uid: string;
+  name: string;
+  type: TransactionType;
+  color: string;
+  isDefault: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Transaction {
+  id: string;
+  uid: string;
+  description: string;
+  amountCents: number;
+  type: TransactionType;
+  categoryId: string;
+  categoryName: string;
+  date: string; // YYYY-MM-DD
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AssistantConversation {
+  id: string;
+  uid: string;
+  title: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AssistantMessage {
+  id: string;
+  uid: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: unknown;
+}
+
+export interface AssistantAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: 'binary' | 'text';
+  data: string;
+  sizeBytes: number;
+}
+
+export interface SuggestedTransaction {
+  localId: string;
+  selected: boolean;
+  saved: boolean;
+  description: string;
+  amountCents: number;
+  type: TransactionType;
+  categoryId: string;
+  categoryName: string;
+  date: string;
+  notes: string;
+}
+
+export interface FamilyGroup {
+  familyId: string;
+  name: string;
+  ownerUid: string;
+  inviteCode: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyMember {
+  uid: string;
+  familyId: string;
+  displayName: string;
+  email: string;
+  role: 'owner' | 'member';
+  shareSummary: boolean;
+  inviteCodeUsed: string;
+  joinedAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyMemberSummary {
+  uid: string;
+  familyId: string;
+  displayName: string;
+  monthKey: string;
+  monthIncomeCents: number;
+  monthExpenseCents: number;
+  currentBalanceCents: number;
+  topCategoriesJson?: string;
+  updatedAt?: unknown;
+}
+
+export interface FamilyConversation {
+  id: string;
+  familyId: string;
+  createdByUid: string;
+  createdByName: string;
+  title: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyMessage {
+  id: string;
+  familyId: string;
+  senderUid: string;
+  authorName: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: unknown;
+}
+
+export interface CategorySummaryItem {
+  categoryId: string;
+  categoryName: string;
+  color: string;
+  totalCents: number;
+  percentage: number;
+  count: number;
+}
+
+export interface MonthlyPoint {
+  monthKey: string; // YYYY-MM
+  label: string; // Jan/26
+  incomeCents: number;
+  expenseCents: number;
+  resultCents: number;
+  accumulatedBalanceCents: number;
+}
+
+export interface DashboardAnalytics {
+  currentBalanceCents: number;
+  monthIncomeCents: number;
+  monthExpenseCents: number;
+  monthResultCents: number;
+  prevMonthIncomeCents: number;
+  prevMonthExpenseCents: number;
+  prevMonthResultCents: number;
+  incomeDeltaPct: number | null;
+  expenseDeltaPct: number | null;
+  resultDeltaPct: number | null;
+  expensesByCategory: CategorySummaryItem[];
+  monthlySeries: MonthlyPoint[];
+  recentTransactions: Transaction[];
+  health: {
+    status: 'Saudável' | 'Atenção' | 'Crítico' | 'Sem dados';
+    savingsRatePct: number;
+    commitmentPct: number;
+    summaryText: string;
+  };
+}
+
+export interface FinancialContextForAI {
+  referencia: {
+    mesSelecionado: string;
+    hojeBrasil: string;
+    totalMovimentacoesRegistradas: number;
+  };
+  indicadoresGerais: {
+    saldoAtualAcumulado: string;
+    receitasMesSelecionado: string;
+    despesasMesSelecionado: string;
+    resultadoMesSelecionado: string;
+    receitasMesAnterior: string;
+    despesasMesAnterior: string;
+    taxaPoupancaMesPct: string;
+  };
+  despesasPorCategoriaMesSelecionado: Array<{
+    categoria: string;
+    valor: string;
+    participacaoPct: string;
+    variacaoVsMesAnterior: string;
+  }>;
+  maioresDespesasMesSelecionado: Array<{
+    descricao: string;
+    categoria: string;
+    valor: string;
+    data: string;
+  }>;
+  evolucaoUltimos6Meses: Array<{
+    mes: string;
+    receitas: string;
+    despesas: string;
+    resultado: string;
+    saldoAcumulado: string;
+  }>;
+  ultimasMovimentacoes: Array<{
+    tipo: string;
+    descricao: string;
+    categoria: string;
+    valor: string;
+    data: string;
+  }>;
+}
+
+export interface FamilyContextForAI {
+  modo: 'familia_compartilhada';
+  nomeFamilia: string;
+  mesReferencia: string;
+  hojeBrasil: string;
+  membrosNoGrupo: number;
+  membrosCompartilhandoResumo: number;
+  totaisConsolidadosFamilia: {
+    saldoAcumuladoConsolidado: string;
+    receitasMesFamilia: string;
+    despesasMesFamilia: string;
+    resultadoMesFamilia: string;
+  };
+  resumoPorMembro: Array<{
+    nome: string;
+    mesReferencia: string;
+    receitasMes: string;
+    despesasMes: string;
+    saldoAcumulado: string;
+    principaisCategoriasDespesa: Array<{ categoria: string; valor: string }>;
+  }>;
+  categoriasConsolidadasDespesa: Array<{
+    categoria: string;
+    valorTotalFamilia: string;
+  }>;
+}
