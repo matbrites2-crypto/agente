@@ -22,6 +22,7 @@ import {
   AssistantConversation,
   AssistantMessage,
   Category,
+  CreditCard,
   Transaction,
   TransactionType,
   UserProfile,
@@ -181,11 +182,15 @@ export async function updateUserDisplayName(uid: string, displayName: string): P
 export async function incrementAiDailyUsage(uid: string, profile: UserProfile | null): Promise<void> {
   const today = getTodaySaoPauloISO();
   const path = `users/${uid}`;
-  const isSameDay = profile?.aiLastRequestDate === today;
-  const nextCount = isSameDay ? (profile?.aiRequestsToday ?? 0) + 1 : 1;
+  const userRef = doc(db, 'users', uid);
 
   try {
-    await updateDoc(doc(db, 'users', uid), {
+    const snap = await getDoc(userRef);
+    const serverProfile = snap.exists() ? (snap.data() as UserProfile) : profile;
+    const isSameDay = serverProfile?.aiLastRequestDate === today;
+    const nextCount = isSameDay ? (serverProfile?.aiRequestsToday ?? 0) + 1 : 1;
+
+    await updateDoc(userRef, {
       aiRequestsToday: nextCount,
       aiLastRequestDate: today,
       updatedAt: serverTimestamp(),
@@ -302,6 +307,129 @@ export function subscribeTransactions(
   );
 }
 
+export function subscribeCards(
+  uid: string,
+  onData: (cards: CreditCard[]) => void
+): () => void {
+  const path = `users/${uid}/cards`;
+  const q = query(collection(db, 'users', uid, 'cards'), where('uid', '==', uid), limit(50));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: CreditCard[] = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<CreditCard, 'id'>),
+      }));
+      items.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createCard(
+  uid: string,
+  input: {
+    name: string;
+    lastDigits: string;
+    brand: string;
+    color: string;
+    limitCents: number;
+    closingDay: number;
+    dueDay: number;
+  }
+): Promise<string> {
+  const id = generateSafeId('card');
+  const path = `users/${uid}/cards/${id}`;
+  const cleanName = input.name.trim().slice(0, 50);
+  if (!cleanName) throw new Error('Informe o nome do cartão.');
+
+  const digitsOnly = input.lastDigits.replace(/\D/g, '').slice(0, 4);
+  if (digitsOnly && digitsOnly.length !== 4) {
+    throw new Error('Informe os 4 últimos dígitos do cartão ou deixe em branco.');
+  }
+
+  const cleanBrand = input.brand.trim().slice(0, 30) || 'Mastercard';
+  const cleanColor = /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#2563EB';
+  const safeLimit = Math.max(0, Math.min(100_000_000_000, Math.trunc(input.limitCents || 0)));
+  const safeClosing = Math.max(0, Math.min(31, Math.trunc(input.closingDay || 0)));
+  const safeDue = Math.max(0, Math.min(31, Math.trunc(input.dueDay || 0)));
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'cards', id), {
+      uid,
+      name: cleanName,
+      lastDigits: digitsOnly,
+      brand: cleanBrand,
+      color: cleanColor,
+      limitCents: safeLimit,
+      closingDay: safeClosing,
+      dueDay: safeDue,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCard(
+  uid: string,
+  cardId: string,
+  input: {
+    name: string;
+    lastDigits: string;
+    brand: string;
+    color: string;
+    limitCents: number;
+    closingDay: number;
+    dueDay: number;
+  }
+): Promise<void> {
+  const path = `users/${uid}/cards/${cardId}`;
+  const cleanName = input.name.trim().slice(0, 50);
+  if (!cleanName) throw new Error('Informe o nome do cartão.');
+
+  const digitsOnly = input.lastDigits.replace(/\D/g, '').slice(0, 4);
+  if (digitsOnly && digitsOnly.length !== 4) {
+    throw new Error('Informe os 4 últimos dígitos do cartão ou deixe em branco.');
+  }
+
+  const cleanBrand = input.brand.trim().slice(0, 30) || 'Mastercard';
+  const cleanColor = /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#2563EB';
+  const safeLimit = Math.max(0, Math.min(100_000_000_000, Math.trunc(input.limitCents || 0)));
+  const safeClosing = Math.max(0, Math.min(31, Math.trunc(input.closingDay || 0)));
+  const safeDue = Math.max(0, Math.min(31, Math.trunc(input.dueDay || 0)));
+
+  try {
+    await updateDoc(doc(db, 'users', uid, 'cards', cardId), {
+      name: cleanName,
+      lastDigits: digitsOnly,
+      brand: cleanBrand,
+      color: cleanColor,
+      limitCents: safeLimit,
+      closingDay: safeClosing,
+      dueDay: safeDue,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCard(uid: string, cardId: string): Promise<void> {
+  const path = `users/${uid}/cards/${cardId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'cards', cardId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function createTransaction(
   uid: string,
   input: {
@@ -312,12 +440,16 @@ export async function createTransaction(
     categoryName: string;
     date: string;
     notes?: string;
+    cardId?: string;
+    cardName?: string;
   }
 ): Promise<string> {
   const id = generateSafeId('tx');
   const path = `users/${uid}/transactions/${id}`;
   const cleanDesc = input.description.trim().slice(0, 120);
   const cleanNotes = input.notes ? input.notes.trim().slice(0, 300) : '';
+  const cleanCardId = input.cardId ? input.cardId.trim().slice(0, 128) : '';
+  const cleanCardName = cleanCardId && input.cardName ? input.cardName.trim().slice(0, 50) : '';
 
   const payload: Record<string, unknown> = {
     uid,
@@ -333,6 +465,12 @@ export async function createTransaction(
 
   if (cleanNotes) {
     payload.notes = cleanNotes;
+  }
+  if (cleanCardId) {
+    payload.cardId = cleanCardId;
+    if (cleanCardName) {
+      payload.cardName = cleanCardName;
+    }
   }
 
   try {
@@ -354,11 +492,15 @@ export async function updateTransaction(
     categoryName: string;
     date: string;
     notes?: string;
+    cardId?: string;
+    cardName?: string;
   }
 ): Promise<void> {
   const path = `users/${uid}/transactions/${transactionId}`;
   const cleanDesc = input.description.trim().slice(0, 120);
   const cleanNotes = input.notes ? input.notes.trim().slice(0, 300) : '';
+  const cleanCardId = input.cardId ? input.cardId.trim().slice(0, 128) : '';
+  const cleanCardName = cleanCardId && input.cardName ? input.cardName.trim().slice(0, 50) : '';
 
   try {
     await updateDoc(doc(db, 'users', uid, 'transactions', transactionId), {
@@ -369,6 +511,8 @@ export async function updateTransaction(
       categoryName: input.categoryName.trim().slice(0, 40),
       date: input.date,
       notes: cleanNotes,
+      cardId: cleanCardId,
+      cardName: cleanCardName,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

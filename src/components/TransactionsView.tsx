@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { formatCurrencyBRL, formatDateBR } from '../lib/formatters';
 import { deleteTransaction } from '../services/firestoreService';
-import { Category, Transaction, TransactionType } from '../types/finance';
+import { Category, CreditCard, Transaction, TransactionType } from '../types/finance';
 
 interface TransactionsViewProps {
   uid: string;
   transactions: Transaction[];
   categories: Category[];
+  cards: CreditCard[];
   onOpenNew: (defaultType?: TransactionType) => void;
   onEditTransaction: (tx: Transaction) => void;
 }
@@ -16,35 +17,48 @@ export function TransactionsView({
   uid,
   transactions,
   categories,
+  cards,
   onOpenNew,
   onEditTransaction,
 }: TransactionsViewProps) {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [cardFilter, setCardFilter] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const cardNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of cards) map.set(c.id, c.name);
+    return map;
+  }, [cards]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return transactions.filter((tx) => {
       if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
       if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
+      if (cardFilter === 'none' && tx.cardId) return false;
+      if (cardFilter !== 'all' && cardFilter !== 'none' && tx.cardId !== cardFilter) return false;
       if (startDate && tx.date < startDate) return false;
       if (endDate && tx.date > endDate) return false;
+      const resolvedCard = (tx.cardId && cardNameMap.get(tx.cardId)) || tx.cardName || '';
       if (
         q &&
         !tx.description.toLowerCase().includes(q) &&
         !(tx.notes || '').toLowerCase().includes(q) &&
-        !tx.categoryName.toLowerCase().includes(q)
+        !tx.categoryName.toLowerCase().includes(q) &&
+        !resolvedCard.toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
     });
-  }, [transactions, search, typeFilter, categoryFilter, startDate, endDate]);
+  }, [transactions, search, typeFilter, categoryFilter, cardFilter, startDate, endDate, cardNameMap]);
 
   const totals = useMemo(() => {
     let income = 0;
@@ -58,9 +72,14 @@ export function TransactionsView({
 
   const handleConfirmDelete = async (id: string) => {
     setDeleting(true);
+    setDeleteError(null);
     try {
       await deleteTransaction(uid, id);
       setConfirmDeleteId(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : 'Não foi possível excluir a movimentação.'
+      );
     } finally {
       setDeleting(false);
     }
@@ -153,6 +172,7 @@ export function TransactionsView({
                 setSearch('');
                 setTypeFilter('all');
                 setCategoryFilter('all');
+                setCardFilter('all');
                 setStartDate('');
                 setEndDate('');
               }}
@@ -164,21 +184,40 @@ export function TransactionsView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-800/80">
-          <div className="inline-flex items-center gap-1 p-1 bg-[#0B1120] border border-slate-800 rounded-lg">
-            {(['all', 'income', 'expense'] as const).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => setTypeFilter(opt)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                  typeFilter === opt
-                    ? 'bg-slate-800 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-1 p-1 bg-[#0B1120] border border-slate-800 rounded-lg">
+              {(['all', 'income', 'expense'] as const).map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setTypeFilter(opt)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    typeFilter === opt
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt === 'all' ? 'Todas' : opt === 'income' ? 'Receitas' : 'Despesas'}
+                </button>
+              ))}
+            </div>
+
+            {cards.length > 0 && (
+              <select
+                aria-label="Filtrar por cartão"
+                value={cardFilter}
+                onChange={(e) => setCardFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
               >
-                {opt === 'all' ? 'Todas' : opt === 'income' ? 'Receitas' : 'Despesas'}
-              </button>
-            ))}
+                <option value="all">Todos os cartões</option>
+                <option value="none">Sem cartão (Conta / Pix)</option>
+                {cards.map((card) => (
+                  <option key={card.id} value={card.id}>
+                    Cartão: {card.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-5 text-xs">
@@ -207,6 +246,12 @@ export function TransactionsView({
           </div>
         </div>
       </div>
+
+      {deleteError && (
+        <div className="p-3.5 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
+          {deleteError}
+        </div>
+      )}
 
       {/* Table */}
       <div className="bg-[#111827] border border-slate-800/90 rounded-xl overflow-hidden">
@@ -243,6 +288,7 @@ export function TransactionsView({
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
                       {tx.type === 'income' ? 'Receita' : 'Despesa'} · {tx.categoryName}
+                      {tx.cardId ? ` · ${cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'}` : ''}
                     </td>
                     <td
                       className={`py-3 px-4 font-mono-tabular text-right font-medium whitespace-nowrap ${

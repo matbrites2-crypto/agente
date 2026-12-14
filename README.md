@@ -13,7 +13,7 @@ Plataforma profissional de gestão financeira pessoal e familiar com inteligênc
 
 ## Publicação na Vercel (Passo a Passo)
 
-1. **Suba o projeto para o GitHub** (todos os arquivos desta pasta, mantendo `.npmrc`, `vercel.json`, `api/`, `server/`, `src/` e `firebase-applet-config.json`).
+1. **Suba o projeto para o GitHub** (todos os arquivos desta pasta, mantendo `.npmrc`, `vercel.json`, `api/`, `src/` e `firebase-applet-config.json`).
 2. Na **Vercel** (`vercel.com`), clique em **Add New… → Project** e importe o repositório do GitHub.
 3. Em **Framework Preset**, selecione **Vite**.
 4. Em **Environment Variables**, adicione:

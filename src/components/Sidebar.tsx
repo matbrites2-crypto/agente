@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowLeftRight,
   Bot,
+  CreditCard,
   FileBarChart2,
   LayoutDashboard,
   LogOut,
@@ -10,6 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { AppTab } from '../types/finance';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeTab: AppTab;
@@ -22,6 +24,7 @@ interface SidebarProps {
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'transactions', label: 'Movimentações', icon: ArrowLeftRight },
+  { id: 'cards', label: 'Cartões', icon: CreditCard },
   { id: 'categories', label: 'Categorias', icon: Tags },
   { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
   { id: 'assistant', label: 'Assistente IA', icon: Bot },
@@ -88,6 +91,7 @@ export function Sidebar({
               <p className="text-xs text-slate-500 truncate">{userEmail}</p>
             </div>
           </div>
+          <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={onSignOut}
@@ -101,7 +105,7 @@ export function Sidebar({
 
       {/* Mobile Bottom Navigation */}
       <nav
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#111827]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-7 h-14"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#111827]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-8 h-14"
         aria-label="Navegação móvel"
       >
         {NAV_ITEMS.map((item) => {
@@ -112,12 +116,12 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-0.5 ${
                 isActive ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-[48px]">
+              <span className="truncate max-w-[44px]">
                 {item.label === 'Movimentações'
                   ? 'Extrato'
                   : item.label === 'Assistente IA'

@@ -74,6 +74,7 @@ export function CategoriesView({ uid, categories, transactions }: CategoriesView
   };
 
   const handleDelete = async (cat: Category) => {
+    setErrorMsg(null);
     const usedCount = transactions.filter((t) => t.categoryId === cat.id).length;
     if (usedCount > 0) {
       setErrorMsg(
@@ -82,8 +83,13 @@ export function CategoriesView({ uid, categories, transactions }: CategoriesView
       setConfirmDeleteId(null);
       return;
     }
-    await deleteCategory(uid, cat.id);
-    setConfirmDeleteId(null);
+    try {
+      await deleteCategory(uid, cat.id);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível excluir a categoria.');
+      setConfirmDeleteId(null);
+    }
   };
 
   const renderList = (title: string, items: Category[]) => (

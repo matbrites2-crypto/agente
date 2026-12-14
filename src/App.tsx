@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { Plus } from 'lucide-react';
 import { AuthScreen, EmailVerificationGate } from './components/AuthScreen';
+import { CardsView } from './components/CardsView';
 import { CategoriesView } from './components/CategoriesView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FamilyView } from './components/FamilyView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar } from './components/Sidebar';
 import { TransactionModal } from './components/TransactionModal';
@@ -17,6 +20,7 @@ import { auth } from './lib/firebase';
 import { getCurrentMonthYearSaoPaulo } from './lib/formatters';
 import {
   ensureUserProfileAndDefaultCategories,
+  subscribeCards,
   subscribeCategories,
   subscribeTransactions,
   subscribeUserProfile,
@@ -30,6 +34,7 @@ import {
 import {
   AppTab,
   Category,
+  CreditCard,
   FamilyGroup,
   FamilyMember,
   FamilyMemberSummary,
@@ -41,6 +46,7 @@ import {
 const TAB_TITLES: Record<AppTab, string> = {
   dashboard: 'Dashboard',
   transactions: 'Movimentações',
+  cards: 'Cartões',
   categories: 'Categorias',
   reports: 'Relatórios',
   assistant: 'Assistente IA',
@@ -57,6 +63,7 @@ function AuthenticatedApp({ user }: { user: User }) {
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [cards, setCards] = useState<CreditCard[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
@@ -68,6 +75,7 @@ function AuthenticatedApp({ user }: { user: User }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [modalDefaultType, setModalDefaultType] = useState<TransactionType>('expense');
+  const [modalDefaultCardId, setModalDefaultCardId] = useState<string>('');
 
   const lastSyncedSignatureRef = useRef<string>('');
 
@@ -77,6 +85,7 @@ function AuthenticatedApp({ user }: { user: User }) {
 
     let unsubProfile: (() => void) | undefined;
     let unsubCategories: (() => void) | undefined;
+    let unsubCards: (() => void) | undefined;
     let unsubTransactions: (() => void) | undefined;
 
     ensureUserProfileAndDefaultCategories(user)
@@ -84,6 +93,7 @@ function AuthenticatedApp({ user }: { user: User }) {
         if (!active) return;
         unsubProfile = subscribeUserProfile(user.uid, setProfile);
         unsubCategories = subscribeCategories(user.uid, setCategories);
+        unsubCards = subscribeCards(user.uid, setCards);
         unsubTransactions = subscribeTransactions(user.uid, (items) => {
           setTransactions(items);
           setDataLoading(false);
@@ -98,6 +108,7 @@ function AuthenticatedApp({ user }: { user: User }) {
       active = false;
       unsubProfile?.();
       unsubCategories?.();
+      unsubCards?.();
       unsubTransactions?.();
     };
   }, [user]);
@@ -174,15 +185,20 @@ function AuthenticatedApp({ user }: { user: User }) {
     });
   }, [dataLoading, family, myMembership, transactions, categories, user.uid, userName]);
 
-  const openNewTransaction = (defaultType: TransactionType = 'expense') => {
+  const openNewTransaction = (
+    defaultType: TransactionType = 'expense',
+    defaultCardId: string = ''
+  ) => {
     setEditingTx(null);
     setModalDefaultType(defaultType);
+    setModalDefaultCardId(defaultCardId);
     setModalOpen(true);
   };
 
   const openEditTransaction = (tx: Transaction) => {
     setEditingTx(tx);
     setModalDefaultType(tx.type);
+    setModalDefaultCardId(tx.cardId || '');
     setModalOpen(true);
   };
 
@@ -211,14 +227,17 @@ function AuthenticatedApp({ user }: { user: User }) {
             <span className="font-medium text-slate-100 truncate">{TAB_TITLES[activeTab]}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openNewTransaction('expense')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Lançar movimentação
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
+            <button
+              type="button"
+              onClick={() => openNewTransaction('expense')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Lançar movimentação
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-[1400px] w-full mx-auto">
@@ -241,7 +260,23 @@ function AuthenticatedApp({ user }: { user: User }) {
               uid={user.uid}
               transactions={transactions}
               categories={categories}
+              cards={cards}
               onOpenNew={openNewTransaction}
+              onEditTransaction={openEditTransaction}
+            />
+          )}
+
+          {activeTab === 'cards' && (
+            <CardsView
+              uid={user.uid}
+              cards={cards}
+              transactions={transactions}
+              categories={categories}
+              selectedMonth={selectedMonth}
+              selectedYear={selectedYear}
+              onChangeMonth={setSelectedMonth}
+              onChangeYear={setSelectedYear}
+              onOpenNewTransaction={openNewTransaction}
               onEditTransaction={openEditTransaction}
             />
           )}
@@ -268,6 +303,7 @@ function AuthenticatedApp({ user }: { user: User }) {
               profile={profile}
               transactions={transactions}
               categories={categories}
+              cards={cards}
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
               family={family}
@@ -303,11 +339,14 @@ function AuthenticatedApp({ user }: { user: User }) {
         open={modalOpen}
         uid={user.uid}
         categories={categories}
+        cards={cards}
         editingTransaction={editingTx}
         defaultType={modalDefaultType}
+        defaultCardId={modalDefaultCardId}
         onClose={() => {
           setModalOpen(false);
           setEditingTx(null);
+          setModalDefaultCardId('');
         }}
       />
     </div>
@@ -352,6 +391,7 @@ export default function App() {
       ) : (
         <AuthenticatedApp user={user} />
       )}
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

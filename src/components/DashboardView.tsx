@@ -26,6 +26,7 @@ import { computeDashboardAnalytics } from '../lib/analytics';
 import {
   formatCurrencyBRL,
   formatDateBR,
+  getCurrentMonthYearSaoPaulo,
   getFullMonthLabel,
   MONTH_NAMES_PT,
 } from '../lib/formatters';
@@ -116,7 +117,7 @@ export function DashboardView({
   );
 
   const availableYears = useMemo(() => {
-    const years = new Set<number>([selectedYear, new Date().getFullYear()]);
+    const years = new Set<number>([selectedYear, getCurrentMonthYearSaoPaulo().year]);
     for (const tx of transactions) {
       const y = Number(tx.date.slice(0, 4));
       if (Number.isFinite(y) && y > 2000) years.add(y);

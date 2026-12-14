@@ -110,7 +110,7 @@ service cloud.firestore {
           'uid', 'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'createdAt', 'updatedAt'
+          'uid', 'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'cardId', 'cardName', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && isValidId(data.uid)
@@ -128,6 +128,40 @@ service cloud.firestore {
         && data.categoryName.size() <= 40
         && isValidDateString(data.date)
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('cardId' in data) || data.cardId == '' || isValidId(data.cardId))
+        && (!('cardName' in data) || (data.cardName is string && data.cardName.size() <= 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCard(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'name', 'lastDigits', 'brand', 'color', 'limitCents', 'closingDay', 'dueDay', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'lastDigits', 'brand', 'color', 'limitCents', 'closingDay', 'dueDay', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 50
+        && data.lastDigits is string
+        && (data.lastDigits == '' || (data.lastDigits.size() == 4 && data.lastDigits.matches('^\\d{4}$')))
+        && data.brand is string
+        && data.brand.size() >= 1
+        && data.brand.size() <= 30
+        && isValidHexColor(data.color)
+        && data.limitCents is int
+        && data.limitCents >= 0
+        && data.limitCents <= 100000000000
+        && data.closingDay is int
+        && data.closingDay >= 0
+        && data.closingDay <= 31
+        && data.dueDay is int
+        && data.dueDay >= 0
+        && data.dueDay <= 31
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -359,12 +393,41 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'updatedAt'
+            'description', 'amountCents', 'type', 'categoryId', 'categoryName', 'date', 'notes', 'cardId', 'cardName', 'updatedAt'
           ])
           && exists(/databases/$(database)/documents/users/$(uid))
           && exists(/databases/$(database)/documents/users/$(uid)/categories/$(incoming().categoryId));
         allow delete: if isOwner(uid)
           && isValidId(transactionId)
+          && existing().uid == uid;
+      }
+
+      match /cards/{cardId} {
+        allow get: if isOwner(uid)
+          && isValidId(cardId)
+          && existing().uid == uid;
+        allow list: if isVerifiedUser()
+          && isValidId(uid)
+          && request.auth.uid == uid
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(uid)
+          && isValidId(cardId)
+          && isValidCard(incoming(), uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(uid));
+        allow update: if isOwner(uid)
+          && isValidId(cardId)
+          && isValidCard(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'lastDigits', 'brand', 'color', 'limitCents', 'closingDay', 'dueDay', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(uid));
+        allow delete: if isOwner(uid)
+          && isValidId(cardId)
           && existing().uid == uid;
       }
 

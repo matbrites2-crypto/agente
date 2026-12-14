@@ -6,14 +6,16 @@ import {
   parseBRLInputToCents,
 } from '../lib/formatters';
 import { createTransaction, updateTransaction } from '../services/firestoreService';
-import { Category, Transaction, TransactionType } from '../types/finance';
+import { Category, CreditCard, Transaction, TransactionType } from '../types/finance';
 
 interface TransactionModalProps {
   open: boolean;
   uid: string;
   categories: Category[];
+  cards: CreditCard[];
   editingTransaction: Transaction | null;
   defaultType?: TransactionType;
+  defaultCardId?: string;
   onClose: () => void;
 }
 
@@ -21,14 +23,17 @@ export function TransactionModal({
   open,
   uid,
   categories,
+  cards,
   editingTransaction,
   defaultType = 'expense',
+  defaultCardId = '',
   onClose,
 }: TransactionModalProps) {
   const [type, setType] = useState<TransactionType>(defaultType);
   const [description, setDescription] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [cardId, setCardId] = useState('');
   const [date, setDate] = useState(getTodaySaoPauloISO());
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -47,6 +52,7 @@ export function TransactionModal({
       setDescription(editingTransaction.description);
       setAmountInput(formatCentsForInput(editingTransaction.amountCents));
       setCategoryId(editingTransaction.categoryId);
+      setCardId(editingTransaction.type === 'expense' ? editingTransaction.cardId || '' : '');
       setDate(editingTransaction.date);
       setNotes(editingTransaction.notes || '');
     } else {
@@ -57,8 +63,10 @@ export function TransactionModal({
       setNotes('');
       const firstCat = categories.find((c) => c.type === defaultType);
       setCategoryId(firstCat?.id || '');
+      setCardId(defaultType === 'expense' ? defaultCardId || '' : '');
     }
-  }, [open, editingTransaction, defaultType, categories]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingTransaction, defaultType, defaultCardId]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,6 +105,10 @@ export function TransactionModal({
       return;
     }
 
+    const chosenCard = type === 'expense' && cardId ? cards.find((c) => c.id === cardId) : undefined;
+    const resolvedCardId = chosenCard?.id || '';
+    const resolvedCardName = chosenCard?.name || '';
+
     setSaving(true);
     try {
       if (editingTransaction) {
@@ -108,6 +120,8 @@ export function TransactionModal({
           categoryName: chosenCategory.name,
           date,
           notes,
+          cardId: resolvedCardId,
+          cardName: resolvedCardName,
         });
       } else {
         await createTransaction(uid, {
@@ -118,6 +132,8 @@ export function TransactionModal({
           categoryName: chosenCategory.name,
           date,
           notes,
+          cardId: resolvedCardId,
+          cardName: resolvedCardName,
         });
       }
       onClose();
@@ -240,6 +256,27 @@ export function TransactionModal({
               )}
             </select>
           </div>
+
+          {type === 'expense' && cards.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Cartão (opcional)
+              </label>
+              <select
+                value={cardId}
+                onChange={(e) => setCardId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+              >
+                <option value="">Nenhum (Conta / Pix / Dinheiro)</option>
+                {cards.map((card) => (
+                  <option key={card.id} value={card.id}>
+                    {card.name}
+                    {card.lastDigits ? ` (•••• ${card.lastDigits})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">

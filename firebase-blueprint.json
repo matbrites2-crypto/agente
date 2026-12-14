@@ -148,6 +148,14 @@
           "type": "string",
           "maxLength": 300
         },
+        "cardId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cardName": {
+          "type": "string",
+          "maxLength": 50
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -165,6 +173,71 @@
         "categoryId",
         "categoryName",
         "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CreditCard": {
+      "title": "CreditCard",
+      "description": "Cartão de crédito ou débito cadastrado pelo usuário para controle de gastos.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "lastDigits": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "brand": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "color": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "limitCents": {
+          "type": "integer",
+          "description": "Limite total do cartão em centavos inteiros (0 quando não informado)."
+        },
+        "closingDay": {
+          "type": "integer",
+          "description": "Dia de fechamento da fatura (0 quando não informado, ou 1 a 31)."
+        },
+        "dueDay": {
+          "type": "integer",
+          "description": "Dia de vencimento da fatura (0 quando não informado, ou 1 a 31)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "lastDigits",
+        "brand",
+        "color",
+        "limitCents",
+        "closingDay",
+        "dueDay",
         "createdAt",
         "updatedAt"
       ]
@@ -507,6 +580,10 @@
     "/users/{uid}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
       "description": "Movimentações financeiras em centavos inteiros isoladas por usuário."
+    },
+    "/users/{uid}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/CreditCard" },
+      "description": "Cartões de crédito/débito isolados por usuário."
     },
     "/users/{uid}/assistantConversations/{conversationId}": {
       "schema": { "$ref": "#/entities/AssistantConversation" },

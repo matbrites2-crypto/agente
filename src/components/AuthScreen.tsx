@@ -24,6 +24,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import { PWAInstallButton } from './PWAInstallButton';
 
 type AuthMode = 'login' | 'register' | 'reset';
 
@@ -251,13 +252,16 @@ export function AuthScreen() {
         {/* Left Brand & Value Column */}
         <div className="lg:col-span-6 flex flex-col justify-between bg-[#111827] border border-slate-800/90 rounded-2xl p-8 sm:p-10">
           <div className="space-y-8">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-display font-bold text-base">
-                N
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-display font-bold text-base">
+                  N
+                </div>
+                <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap">
+                  NEXO FINANCE AI
+                </span>
               </div>
-              <span className="font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap">
-                NEXO FINANCE AI
-              </span>
+              <PWAInstallButton variant="header" />
             </div>
 
             <div className="space-y-4">

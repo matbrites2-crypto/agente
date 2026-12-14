@@ -49,6 +49,7 @@ import {
   AssistantConversation,
   AssistantMessage,
   Category,
+  CreditCard,
   FamilyConversation,
   FamilyGroup,
   FamilyMember,
@@ -65,6 +66,7 @@ interface AssistantViewProps {
   profile: UserProfile | null;
   transactions: Transaction[];
   categories: Category[];
+  cards: CreditCard[];
   selectedMonth: number;
   selectedYear: number;
   family: FamilyGroup | null;
@@ -98,6 +100,7 @@ export function AssistantView({
   profile,
   transactions,
   categories,
+  cards,
   selectedMonth,
   selectedYear,
   family,
@@ -129,6 +132,8 @@ export function AssistantView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasPickedPersonalRef = useRef(false);
+  const hasPickedFamilyRef = useRef(false);
 
   const today = getTodaySaoPauloISO();
   const usedToday = profile?.aiLastRequestDate === today ? profile?.aiRequestsToday ?? 0 : 0;
@@ -140,14 +145,16 @@ export function AssistantView({
     (user.email ? user.email.split('@')[0] : 'Membro');
 
   useEffect(() => {
+    hasPickedPersonalRef.current = false;
     const unsub = subscribeConversations(user.uid, (items) => {
       setPersonalConversations(items);
-      if (items.length > 0 && !activePersonalId) {
-        setActivePersonalId(items[0].id);
+      if (items.length > 0 && !hasPickedPersonalRef.current) {
+        hasPickedPersonalRef.current = true;
+        setActivePersonalId((prev) => prev ?? items[0].id);
       }
     });
     return unsub;
-  }, [user.uid, activePersonalId]);
+  }, [user.uid]);
 
   useEffect(() => {
     if (!activePersonalId) {
@@ -159,6 +166,7 @@ export function AssistantView({
   }, [user.uid, activePersonalId]);
 
   useEffect(() => {
+    hasPickedFamilyRef.current = false;
     if (!family) {
       setFamilyConversations([]);
       setActiveFamilyId(null);
@@ -167,12 +175,13 @@ export function AssistantView({
     }
     const unsub = subscribeFamilyConversations(family.familyId, (items) => {
       setFamilyConversations(items);
-      if (items.length > 0 && !activeFamilyId) {
-        setActiveFamilyId(items[0].id);
+      if (items.length > 0 && !hasPickedFamilyRef.current) {
+        hasPickedFamilyRef.current = true;
+        setActiveFamilyId((prev) => prev ?? items[0].id);
       }
     });
     return unsub;
-  }, [family?.familyId, activeFamilyId]);
+  }, [family?.familyId]);
 
   useEffect(() => {
     if (!family || !activeFamilyId) {
@@ -340,6 +349,11 @@ export function AssistantView({
           financialContext:
             effectiveMode === 'family' && familyContext ? familyContext : personalContext,
           categories: categories.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+          cards: cards.map((card) => ({
+            id: card.id,
+            name: card.name,
+            lastDigits: card.lastDigits,
+          })),
           attachments: currentAttachments.map((a) => ({
             name: a.name,
             mimeType: a.mimeType,
@@ -372,8 +386,13 @@ export function AssistantView({
               'A análise demorou mais que o tempo limite do servidor. Tente enviar um arquivo menor.'
             );
           }
+          if (res.status === 404 || rawResponseText.trimStart().startsWith('<')) {
+            throw new Error(
+              `Rota /api/assistant indisponível (HTTP ${res.status}). Verifique se a pasta api/ e o arquivo vercel.json foram enviados ao GitHub.`
+            );
+          }
           throw new Error(
-            'O servidor retornou uma resposta inesperada. Tente novamente em instantes.'
+            `O servidor retornou uma resposta inesperada (HTTP ${res.status}). Verifique se os arquivos da pasta api/ foram atualizados no GitHub e se GEMINI_API_KEY está na Vercel.`
           );
         }
       }
@@ -387,7 +406,11 @@ export function AssistantView({
           ? data.reply.trim()
           : 'Solicitação processada pelo assistente.';
 
-      await incrementAiDailyUsage(user.uid, profile);
+      try {
+        await incrementAiDailyUsage(user.uid, profile);
+      } catch (quotaErr) {
+        console.warn('Falha não crítica ao atualizar contador diário:', quotaErr);
+      }
 
       if (effectiveMode === 'family' && family) {
         await addFamilyMessage(
@@ -443,6 +466,10 @@ export function AssistantView({
             updated.categoryId = matchingCat.id;
             updated.categoryName = matchingCat.name;
           }
+          if (patch.type === 'income') {
+            updated.cardId = '';
+            updated.cardName = '';
+          }
         }
         return updated;
       })
@@ -479,6 +506,11 @@ export function AssistantView({
           throw new Error('Nenhuma categoria válida encontrada para este lançamento.');
         }
 
+        const matchedCard =
+          item.type === 'expense' && item.cardId
+            ? cards.find((c) => c.id === item.cardId)
+            : undefined;
+
         await createTransaction(user.uid, {
           description: item.description.trim(),
           amountCents: parsedCents,
@@ -487,6 +519,8 @@ export function AssistantView({
           categoryName: cat.name,
           date: /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date : today,
           notes: item.notes,
+          cardId: matchedCard?.id || '',
+          cardName: matchedCard?.name || '',
         });
         savedIds.add(item.localId);
         savedCount += 1;
@@ -805,7 +839,36 @@ export function AssistantView({
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {cards.length > 0 && (
+                      <select
+                        aria-label="Aplicar cartão a todas as despesas sugeridas"
+                        defaultValue=""
+                        onChange={(e) => {
+                          const chosenId = e.target.value;
+                          const chosen = cards.find((c) => c.id === chosenId);
+                          setSuggestedItems((prev) =>
+                            prev.map((item) =>
+                              !item.saved && item.type === 'expense'
+                                ? {
+                                    ...item,
+                                    cardId: chosen?.id || '',
+                                    cardName: chosen?.name || '',
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-slate-200"
+                      >
+                        <option value="">Definir cartão em lote...</option>
+                        {cards.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            Todas no {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSuggestedItems([])}
@@ -832,13 +895,22 @@ export function AssistantView({
                 {saveSuccessMsg && (
                   <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-800/60 text-xs text-emerald-300 flex items-center justify-between gap-2">
                     <span>{saveSuccessMsg}</span>
-                    <button
-                      type="button"
-                      onClick={() => onNavigateTab('transactions')}
-                      className="font-medium underline text-emerald-200 whitespace-nowrap"
-                    >
-                      Ver em Movimentações
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab('cards')}
+                        className="font-medium underline text-emerald-200 whitespace-nowrap"
+                      >
+                        Ver em Cartões
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateTab('transactions')}
+                        className="font-medium underline text-emerald-200 whitespace-nowrap"
+                      >
+                        Ver em Movimentações
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -848,13 +920,13 @@ export function AssistantView({
                     return (
                       <div
                         key={item.localId}
-                        className={`p-3 rounded-lg border grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center ${
+                        className={`p-3 rounded-lg border grid grid-cols-1 md:grid-cols-12 gap-2 items-center ${
                           item.saved
                             ? 'bg-emerald-950/20 border-emerald-800/50'
                             : 'bg-[#111827] border-slate-800'
                         }`}
                       >
-                        <div className="md:col-span-4 flex items-center gap-2.5">
+                        <div className="md:col-span-3 flex items-center gap-2.5">
                           {item.saved ? (
                             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                           ) : (
@@ -900,7 +972,7 @@ export function AssistantView({
                           />
                         </div>
 
-                        <div className="md:col-span-2">
+                        <div className="md:col-span-1">
                           <select
                             disabled={item.saved}
                             value={item.type}
@@ -909,10 +981,10 @@ export function AssistantView({
                                 type: e.target.value as TransactionType,
                               })
                             }
-                            className="w-full px-2 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
+                            className="w-full px-1.5 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
                           >
-                            <option value="expense">Despesa</option>
-                            <option value="income">Receita</option>
+                            <option value="expense">Desp.</option>
+                            <option value="income">Rec.</option>
                           </select>
                         </div>
 
@@ -935,6 +1007,34 @@ export function AssistantView({
                               </option>
                             ))}
                           </select>
+                        </div>
+
+                        <div className="md:col-span-2">
+                          {cards.length > 0 && item.type === 'expense' ? (
+                            <select
+                              disabled={item.saved}
+                              value={item.cardId || ''}
+                              onChange={(e) => {
+                                const foundCard = cards.find((c) => c.id === e.target.value);
+                                handleUpdateSuggestion(item.localId, {
+                                  cardId: foundCard?.id || '',
+                                  cardName: foundCard?.name || '',
+                                });
+                              }}
+                              className="w-full px-2 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
+                            >
+                              <option value="">Sem cartão</option>
+                              {cards.map((card) => (
+                                <option key={card.id} value={card.id}>
+                                  {card.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="block px-2 py-1.5 text-[11px] text-slate-500">
+                              Conta / Pix
+                            </span>
+                          )}
                         </div>
 
                         <div className="md:col-span-2">

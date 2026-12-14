@@ -214,6 +214,38 @@ export function FamilyView({
     }
   };
 
+  const handleRemoveMember = async (memberUid: string) => {
+    if (!family) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await removeMemberFromFamily(family.familyId, memberUid);
+      setFeedback({ type: 'success', text: 'Membro removido do grupo familiar.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Não foi possível remover o membro.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearBrokenReference = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await clearBrokenFamilyReference(user.uid);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Não foi possível desvincular o grupo.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (familyInvalidOrRemoved && profile?.familyId) {
     return (
       <div className="max-w-xl bg-[#111827] border border-slate-800/90 rounded-xl p-6 space-y-4">
@@ -224,12 +256,18 @@ export function FamilyView({
           O grupo familiar ao qual esta conta estava vinculada foi encerrado ou seu acesso foi
           removido pelo administrador. Suas movimentações pessoais permanecem intactas.
         </p>
+        {feedback && (
+          <div className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
+            {feedback.text}
+          </div>
+        )}
         <button
           type="button"
-          onClick={() => clearBrokenFamilyReference(user.uid)}
-          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors"
+          disabled={busy}
+          onClick={handleClearBrokenReference}
+          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors"
         >
-          Desvincular e escolher outro grupo
+          {busy ? 'Desvinculando...' : 'Desvincular e escolher outro grupo'}
         </button>
       </div>
     );
@@ -536,8 +574,8 @@ export function FamilyView({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => removeMemberFromFamily(family.familyId, m.uid)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                      onClick={() => handleRemoveMember(m.uid)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 disabled:opacity-50"
                       aria-label={`Remover ${m.displayName}`}
                     >
                       <Trash2 className="w-4 h-4" />

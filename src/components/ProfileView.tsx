@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
@@ -7,10 +7,11 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { CheckCircle2, KeyRound, LogOut, Save, Shield } from 'lucide-react';
+import { CheckCircle2, KeyRound, LogOut, Save, Shield, Smartphone } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { updateUserDisplayName } from '../services/firestoreService';
 import { UserProfile } from '../types/finance';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileViewProps {
   user: User;
@@ -21,6 +22,12 @@ export function ProfileView({ user, profile }: ProfileViewProps) {
   const [displayName, setDisplayName] = useState(
     profile?.displayName || user.displayName || ''
   );
+
+  useEffect(() => {
+    if (profile?.displayName) {
+      setDisplayName(profile.displayName);
+    }
+  }, [profile?.displayName]);
   const [savingName, setSavingName] = useState(false);
   const [nameFeedback, setNameFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
@@ -152,6 +159,23 @@ export function ProfileView({ user, profile }: ProfileViewProps) {
             <p className="font-mono-tabular text-xs text-slate-300 mt-1.5 truncate">{user.uid}</p>
           </div>
         </div>
+      </div>
+
+      {/* Install on Android / Mobile */}
+      <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <Smartphone className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-100">
+              Aplicativo no celular (Android / iPhone)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Instale o NEXO FINANCE AI na tela inicial do seu aparelho para abrir em tela cheia
+              como um aplicativo nativo.
+            </p>
+          </div>
+        </div>
+        <PWAInstallButton variant="card" />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

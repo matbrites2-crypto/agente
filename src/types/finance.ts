@@ -3,6 +3,7 @@ export type TransactionType = 'income' | 'expense';
 export type AppTab =
   | 'dashboard'
   | 'transactions'
+  | 'cards'
   | 'categories'
   | 'reports'
   | 'assistant'
@@ -31,6 +32,20 @@ export interface Category {
   updatedAt?: unknown;
 }
 
+export interface CreditCard {
+  id: string;
+  uid: string;
+  name: string;
+  lastDigits: string;
+  brand: string;
+  color: string;
+  limitCents: number;
+  closingDay: number;
+  dueDay: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface Transaction {
   id: string;
   uid: string;
@@ -41,6 +56,8 @@ export interface Transaction {
   categoryName: string;
   date: string; // YYYY-MM-DD
   notes?: string;
+  cardId?: string;
+  cardName?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -81,6 +98,8 @@ export interface SuggestedTransaction {
   categoryName: string;
   date: string;
   notes: string;
+  cardId?: string;
+  cardName?: string;
 }
 
 export interface FamilyGroup {

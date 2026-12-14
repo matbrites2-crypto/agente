@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
-import { handleAssistantRequest } from './server/assistantHandler.ts';
+import { handleAssistantRequest } from './api/assistant.ts';
 
 dotenv.config();
 

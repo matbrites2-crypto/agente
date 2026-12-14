@@ -35,17 +35,26 @@ function readFileAsText(file: File): Promise<string> {
   });
 }
 
+function inferImageMimeFromName(filename: string): string {
+  const ext = getExtension(filename);
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'heic') return 'image/heic';
+  if (ext === 'heif') return 'image/heif';
+  return 'image/jpeg';
+}
+
 async function compressImageIfNeeded(
   file: File
 ): Promise<{ base64: string; mimeType: string; sizeBytes: number }> {
-  const mime = file.type.toLowerCase();
+  const mime = (file.type || inferImageMimeFromName(file.name)).toLowerCase();
   const compressible = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp';
 
   if (!compressible || file.size <= 900_000) {
     const base64 = await readFileAsBase64(file);
     return {
       base64,
-      mimeType: mime || 'image/jpeg',
+      mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
       sizeBytes: file.size,
     };
   }
