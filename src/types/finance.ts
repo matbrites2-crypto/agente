@@ -17,6 +17,8 @@ export interface UserProfile {
   familyId?: string;
   aiRequestsToday: number;
   aiLastRequestDate: string;
+  assistantName?: string;
+  assistantAvatar?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

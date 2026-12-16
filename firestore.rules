@@ -65,7 +65,7 @@ service cloud.firestore {
           'uid', 'displayName', 'email', 'aiRequestsToday', 'aiLastRequestDate', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'email', 'familyId', 'aiRequestsToday', 'aiLastRequestDate', 'createdAt', 'updatedAt'
+          'uid', 'displayName', 'email', 'familyId', 'aiRequestsToday', 'aiLastRequestDate', 'assistantName', 'assistantAvatar', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && isValidId(data.uid)
@@ -81,6 +81,8 @@ service cloud.firestore {
         && data.aiRequestsToday >= 0
         && data.aiRequestsToday <= 500
         && isValidDateString(data.aiLastRequestDate)
+        && (!('assistantName' in data) || (data.assistantName is string && data.assistantName.size() <= 40))
+        && (!('assistantAvatar' in data) || (data.assistantAvatar is string && data.assistantAvatar.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -326,6 +328,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['assistantName', 'assistantAvatar', 'updatedAt'])
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['familyId', 'updatedAt'])
             && (

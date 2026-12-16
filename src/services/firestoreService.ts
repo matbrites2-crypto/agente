@@ -179,6 +179,25 @@ export async function updateUserDisplayName(uid: string, displayName: string): P
   }
 }
 
+export async function updateUserAssistantPersona(
+  uid: string,
+  assistantName: string,
+  assistantAvatar: string
+): Promise<void> {
+  const cleanName = assistantName.trim().slice(0, 40) || 'NEXO IA';
+  const cleanAvatar = assistantAvatar.trim().slice(0, 40) || 'nexo-bot';
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      assistantName: cleanName,
+      assistantAvatar: cleanAvatar,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function incrementAiDailyUsage(uid: string, profile: UserProfile | null): Promise<void> {
   const today = getTodaySaoPauloISO();
   const path = `users/${uid}`;

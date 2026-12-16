@@ -1,20 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  Bot,
+  Check,
   CheckCircle2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   MessageSquarePlus,
   Paperclip,
+  Pencil,
   PlusCircle,
   Send,
+  Sparkles,
   Trash2,
   User as UserIcon,
   Users,
   X,
 } from 'lucide-react';
+import {
+  ASSISTANT_AVATARS,
+  AssistantAvatar,
+  AssistantAvatarId,
+  AvatarMood,
+  resolveAvatarId,
+} from './AssistantAvatar';
 import { buildFamilyContextForAI, buildFinancialContextForAI } from '../lib/analytics';
 import {
   formatBytes,
@@ -35,6 +44,7 @@ import {
   incrementAiDailyUsage,
   subscribeConversations,
   subscribeMessages,
+  updateUserAssistantPersona,
 } from '../services/firestoreService';
 import {
   addFamilyMessage,
@@ -130,10 +140,24 @@ export function AssistantView({
 
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Interactive Avatar & Persona state
+  const activeAssistantName = profile?.assistantName?.trim() || 'NEXO IA';
+  const activeAvatarId = resolveAvatarId(profile?.assistantAvatar);
+  const [personaOpen, setPersonaOpen] = useState(false);
+  const [draftName, setDraftName] = useState(activeAssistantName);
+  const [draftAvatar, setDraftAvatar] = useState<AssistantAvatarId>(activeAvatarId);
+  const [savingPersona, setSavingPersona] = useState(false);
+  const [personaError, setPersonaError] = useState<string | null>(null);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isHappyReact, setIsHappyReact] = useState(false);
+  const [avatarTip, setAvatarTip] = useState<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasPickedPersonalRef = useRef(false);
   const hasPickedFamilyRef = useRef(false);
+  const tipIndexRef = useRef(0);
 
   const today = getTodaySaoPauloISO();
   const usedToday = profile?.aiLastRequestDate === today ? profile?.aiRequestsToday ?? 0 : 0;
@@ -143,6 +167,11 @@ export function AssistantView({
     profile?.displayName ||
     user.displayName ||
     (user.email ? user.email.split('@')[0] : 'Membro');
+
+  useEffect(() => {
+    setDraftName(activeAssistantName);
+    setDraftAvatar(activeAvatarId);
+  }, [activeAssistantName, activeAvatarId]);
 
   useEffect(() => {
     hasPickedPersonalRef.current = false;
@@ -217,6 +246,66 @@ export function AssistantView({
   const activeConvId = effectiveMode === 'family' ? activeFamilyId : activePersonalId;
   const activeMessages = effectiveMode === 'family' ? familyMessages : personalMessages;
   const suggestions = effectiveMode === 'family' ? FAMILY_SUGGESTIONS : PERSONAL_SUGGESTIONS;
+
+  const avatarMood: AvatarMood = sending
+    ? 'thinking'
+    : isSpeaking
+    ? 'speaking'
+    : isHappyReact
+    ? 'happy'
+    : input.trim().length > 0
+    ? 'listening'
+    : 'idle';
+
+  const avatarStatusLabel =
+    avatarMood === 'thinking'
+      ? 'Analisando seus dados...'
+      : avatarMood === 'speaking'
+      ? 'Respondendo para você...'
+      : avatarMood === 'happy'
+      ? 'Feliz em ajudar!'
+      : avatarMood === 'listening'
+      ? 'Ouvindo sua pergunta...'
+      : 'Toque no avatar para interagir';
+
+  const handleTapAvatar = () => {
+    const firstName = userName.split(' ')[0] || 'por aqui';
+    const interactiveLines = [
+      `Olá, ${firstName}! Eu sou ${activeAssistantName}. Como posso ajudar nas suas finanças hoje?`,
+      `Saldo atual: ${personalContext.indicadoresGerais.saldoAtualAcumulado}. Quer analisar onde economizar?`,
+      `Você pode anexar faturas em PDF ou fotos de comprovantes aqui embaixo para eu lançar no seu extrato ou cartão!`,
+      `Neste mês você teve ${personalContext.indicadoresGerais.despesasMesSelecionado} em despesas. Quer ver o detalhamento por categoria?`,
+    ];
+    const line = interactiveLines[tipIndexRef.current % interactiveLines.length];
+    tipIndexRef.current += 1;
+    setAvatarTip(line);
+    setIsHappyReact(true);
+    setTimeout(() => setIsHappyReact(false), 2200);
+  };
+
+  const handleSavePersona = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPersonaError(null);
+    const trimmed = draftName.trim();
+    if (!trimmed) {
+      setPersonaError('Informe um nome para o seu assistente.');
+      return;
+    }
+    setSavingPersona(true);
+    try {
+      await updateUserAssistantPersona(user.uid, trimmed, draftAvatar);
+      setPersonaOpen(false);
+      setAvatarTip(`Pronto! Agora eu sou ${trimmed}. Vamos cuidar das suas finanças!`);
+      setIsHappyReact(true);
+      setTimeout(() => setIsHappyReact(false), 2400);
+    } catch (err) {
+      setPersonaError(
+        err instanceof Error ? err.message : 'Não foi possível salvar a personalização.'
+      );
+    } finally {
+      setSavingPersona(false);
+    }
+  };
 
   const handleFilesAdded = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -344,6 +433,7 @@ export function AssistantView({
         body: JSON.stringify({
           mode: effectiveMode,
           familyName: family?.name,
+          assistantName: activeAssistantName,
           question: trimmed,
           history: recentHistory,
           financialContext:
@@ -417,13 +507,16 @@ export function AssistantView({
           family.familyId,
           targetConvId,
           user.uid,
-          'NEXO IA (Família)',
+          `${activeAssistantName} (Família)`,
           'assistant',
           replyText
         );
       } else {
         await addMessageToConversation(user.uid, targetConvId, 'assistant', replyText);
       }
+
+      setIsSpeaking(true);
+      setTimeout(() => setIsSpeaking(false), 2600);
 
       if (Array.isArray(data.suggestedTransactions) && data.suggestedTransactions.length > 0) {
         const mapped: SuggestedTransaction[] = data.suggestedTransactions.map(
@@ -534,6 +627,8 @@ export function AssistantView({
           savedCount === 1 ? 'movimentação adicionada' : 'movimentações adicionadas'
         } ao seu extrato com sucesso.`
       );
+      setIsHappyReact(true);
+      setTimeout(() => setIsHappyReact(false), 2500);
     } catch (err) {
       if (savedIds.size > 0) {
         setSuggestedItems((prev) =>
@@ -572,8 +667,8 @@ export function AssistantView({
         <div>
           <h1 className="font-display text-2xl font-semibold text-slate-100">
             {effectiveMode === 'family' && family
-              ? `Agente da Família · ${family.name}`
-              : 'Assistente Financeiro IA'}
+              ? `${activeAssistantName} · Família ${family.name}`
+              : activeAssistantName}
           </h1>
           <p className="text-sm text-slate-400 mt-0.5">
             {effectiveMode === 'family'
@@ -629,6 +724,20 @@ export function AssistantView({
           <span className="font-mono-tabular text-xs text-slate-400">
             {remainingToday}/{DAILY_AI_LIMIT} hoje
           </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPersonaError(null);
+              setDraftName(activeAssistantName);
+              setDraftAvatar(activeAvatarId);
+              setPersonaOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 text-xs font-medium text-blue-300 transition-colors whitespace-nowrap"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Nome e avatar
+          </button>
 
           <button
             type="button"
@@ -717,29 +826,73 @@ export function AssistantView({
             dragging ? 'border-blue-500 bg-blue-950/10' : 'border-slate-800/90'
           }`}
         >
+          {/* Interactive Companion Header Bar */}
+          <div className="px-4 py-3 border-b border-slate-800/80 bg-[#0B1120]/50 flex items-center justify-between gap-3 rounded-t-xl">
+            <div className="flex items-center gap-3 min-w-0">
+              <AssistantAvatar
+                avatarId={activeAvatarId}
+                mood={avatarMood}
+                size="md"
+                interactive
+                onClick={handleTapAvatar}
+                title={`Interagir com ${activeAssistantName}`}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-sm font-semibold text-slate-100 truncate">
+                    {activeAssistantName}
+                  </span>
+                  <span className="text-[11px] text-slate-400">· {avatarStatusLabel}</span>
+                </div>
+                {avatarTip ? (
+                  <p className="text-xs text-blue-300 mt-0.5 line-clamp-1">{avatarTip}</p>
+                ) : (
+                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                    Clique no avatar para conversar ou personalize o nome e estilo
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPersonaError(null);
+                setDraftName(activeAssistantName);
+                setDraftAvatar(activeAvatarId);
+                setPersonaOpen(true);
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-[11px] font-medium text-slate-300 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3 h-3 text-blue-400" />
+              Personalizar
+            </button>
+          </div>
+
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {activeMessages.length === 0 ? (
               <div className="h-full flex flex-col justify-center items-center text-center max-w-xl mx-auto space-y-5">
-                <div className="w-12 h-12 rounded-xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-                  {effectiveMode === 'family' ? (
-                    <Users className="w-6 h-6" />
-                  ) : (
-                    <Bot className="w-6 h-6" />
-                  )}
-                </div>
+                <AssistantAvatar
+                  avatarId={activeAvatarId}
+                  mood={avatarMood}
+                  size="lg"
+                  interactive
+                  onClick={handleTapAvatar}
+                  title={`Conversar com ${activeAssistantName}`}
+                />
                 <div className="space-y-1.5">
                   <h2 className="font-display text-lg font-semibold text-slate-100">
                     {effectiveMode === 'family'
-                      ? `Agente compartilhado de ${family?.name}`
-                      : 'Envie arquivos ou faça perguntas sobre suas finanças'}
+                      ? `${activeAssistantName} · Família ${family?.name}`
+                      : `Olá! Eu sou ${activeAssistantName}`}
                   </h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Clique no clipe abaixo ou arraste{' '}
+                    Toque no avatar acima para interagir, ou clique no clipe abaixo / arraste{' '}
                     <strong className="font-medium text-slate-200">
                       PDFs de faturas/extratos, fotos de notas fiscais/comprovantes Pix ou
                       planilhas Excel/CSV
                     </strong>{' '}
-                    para o assistente ler e preparar os lançamentos no sistema.
+                    para eu ler e preparar os lançamentos no sistema.
                   </p>
                 </div>
 
@@ -768,7 +921,7 @@ export function AssistantView({
                     ? (msg as FamilyMessage).authorName
                     : msg.role === 'user'
                     ? 'Você'
-                    : 'NEXO IA';
+                    : activeAssistantName;
 
                 return (
                   <div
@@ -777,24 +930,23 @@ export function AssistantView({
                       isMine ? 'justify-end' : 'justify-start'
                     }`}
                   >
-                    {!isMine && (
-                      <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                          msg.role === 'assistant'
-                            ? 'bg-indigo-600/20 border border-indigo-500/30 text-indigo-400'
-                            : 'bg-slate-800 text-slate-300'
-                        }`}
-                      >
-                        {msg.role === 'assistant' ? (
-                          <Bot className="w-4 h-4" />
-                        ) : (
+                    {!isMine &&
+                      (msg.role === 'assistant' ? (
+                        <div className="mt-0.5 shrink-0">
+                          <AssistantAvatar
+                            avatarId={activeAvatarId}
+                            mood={avatarMood === 'speaking' ? 'speaking' : 'idle'}
+                            size="sm"
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 bg-slate-800 text-slate-300">
                           <UserIcon className="w-4 h-4" />
-                        )}
-                      </div>
-                    )}
+                        </div>
+                      ))}
 
                     <div className="max-w-[82%] space-y-1">
-                      {effectiveMode === 'family' && (
+                      {(effectiveMode === 'family' || msg.role === 'assistant') && (
                         <p
                           className={`text-[11px] text-slate-400 ${
                             isMine ? 'text-right' : 'text-left'
@@ -1057,11 +1209,9 @@ export function AssistantView({
 
             {sending && (
               <div className="flex items-start gap-3">
-                <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-                  <Bot className="w-4 h-4" />
-                </div>
+                <AssistantAvatar avatarId={activeAvatarId} mood="thinking" size="sm" />
                 <div className="bg-[#0B1120] border border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-400">
-                  Analisando sua solicitação e os arquivos enviados...
+                  {activeAssistantName} está analisando sua solicitação...
                 </div>
               </div>
             )}
@@ -1142,8 +1292,8 @@ export function AssistantView({
                 attachments.length > 0
                   ? 'Opcional: dê instruções (ex.: lançar tudo como Alimentação)...'
                   : effectiveMode === 'family'
-                  ? `Perguntar ou enviar PDF/foto para a família ${family?.name || ''}...`
-                  : 'Pergunte ou anexe PDF, foto de comprovante, CSV ou Excel...'
+                  ? `Conversar com ${activeAssistantName} na família ${family?.name || ''}...`
+                  : `Pergunte para ${activeAssistantName} ou anexe PDF, foto, CSV ou Excel...`
               }
               className="flex-1 px-4 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
             />
@@ -1158,6 +1308,117 @@ export function AssistantView({
           </form>
         </div>
       </div>
+
+      {/* Customize Assistant Name & Interactive Avatar Modal */}
+      {personaOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSavePersona}
+            className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <AssistantAvatar avatarId={draftAvatar} mood="happy" size="md" interactive />
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-slate-100">
+                    Personalizar Assistente IA
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Escolha o nome e o avatar interativo que conversa com você
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPersonaOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {personaError && (
+              <div className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
+                {personaError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Nome do assistente *
+              </label>
+              <input
+                type="text"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                maxLength={40}
+                placeholder="Ex.: Bia, Jarvis, Sofia, NEXO IA..."
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-300">
+                Avatar interativo
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {ASSISTANT_AVATARS.map((preset) => {
+                  const selected = draftAvatar === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setDraftAvatar(preset.id)}
+                      className={`p-3 rounded-xl border text-left transition-colors flex flex-col items-center gap-2 relative ${
+                        selected
+                          ? 'border-blue-500 bg-blue-950/25'
+                          : 'border-slate-800 bg-[#0B1120] hover:border-slate-700'
+                      }`}
+                    >
+                      {selected && (
+                        <span className="absolute top-2 right-2 w-4 h-4 rounded-full bg-blue-600 flex items-center justify-center text-white">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                      <AssistantAvatar
+                        avatarId={preset.id}
+                        mood={selected ? 'happy' : 'idle'}
+                        size="md"
+                      />
+                      <div className="text-center">
+                        <p className="text-xs font-semibold text-slate-100">{preset.label}</p>
+                        <p className="text-[11px] text-slate-400">{preset.subtitle}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setPersonaOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-300 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingPersona}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors"
+              >
+                {savingPersona ? 'Salvando...' : 'Salvar aparência'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -403,6 +403,7 @@ export async function handleAssistantRequest(
       attachments,
       categories,
       cards,
+      assistantName,
     } = parsedBody;
 
     const rawQuestion = typeof question === 'string' ? question.trim() : '';
@@ -531,9 +532,14 @@ export async function handleAssistantRequest(
       rawQuestion ||
       'Analise os arquivos anexados, extraia as receitas e despesas encontradas para que eu possa revisar e adicionar ao sistema.';
 
+    const safeAssistantName =
+      typeof assistantName === 'string' && assistantName.trim()
+        ? assistantName.trim().slice(0, 40)
+        : 'NEXO IA';
+
     const baseRoleInstruction = isFamilyMode
-      ? `Você é o Agente Financeiro Compartilhado da família "${safeFamilyName}" no NEXO FINANCE AI.`
-      : `Você é o Assistente Financeiro oficial do NEXO FINANCE AI.`;
+      ? `Você é ${safeAssistantName}, o Agente Financeiro Compartilhado da família "${safeFamilyName}" no NEXO FINANCE AI.`
+      : `Você é ${safeAssistantName}, o Assistente Financeiro oficial do usuário no NEXO FINANCE AI. Quando apropriado, responda em sintonia com o nome "${safeAssistantName}".`;
 
     const systemInstruction = `${baseRoleInstruction}
 Idioma obrigatório: Português do Brasil (pt-BR).
