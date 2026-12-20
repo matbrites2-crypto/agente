@@ -2,10 +2,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   formatCentsForInput,
+  formatCurrencyBRL,
+  formatUserErrorMessage,
   getTodaySaoPauloISO,
   parseBRLInputToCents,
 } from '../lib/formatters';
-import { createTransaction, updateTransaction } from '../services/firestoreService';
+import {
+  createInstallmentTransactionsBatch,
+  createTransaction,
+  updateTransaction,
+} from '../services/firestoreService';
 import { Category, CreditCard, Transaction, TransactionType } from '../types/finance';
 
 interface TransactionModalProps {
@@ -36,6 +42,8 @@ export function TransactionModal({
   const [cardId, setCardId] = useState('');
   const [date, setDate] = useState(getTodaySaoPauloISO());
   const [notes, setNotes] = useState('');
+  const [installmentsCount, setInstallmentsCount] = useState<number>(1);
+  const [amountMode, setAmountMode] = useState<'total' | 'installment'>('total');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -52,9 +60,15 @@ export function TransactionModal({
       setDescription(editingTransaction.description);
       setAmountInput(formatCentsForInput(editingTransaction.amountCents));
       setCategoryId(editingTransaction.categoryId);
-      setCardId(editingTransaction.type === 'expense' ? editingTransaction.cardId || '' : '');
+      setCardId(
+        editingTransaction.type === 'expense'
+          ? editingTransaction.cardId || (editingTransaction.isBoleto ? '__boleto__' : '')
+          : ''
+      );
       setDate(editingTransaction.date);
       setNotes(editingTransaction.notes || '');
+      setInstallmentsCount(1);
+      setAmountMode('total');
     } else {
       setType(defaultType);
       setDescription('');
@@ -64,6 +78,8 @@ export function TransactionModal({
       const firstCat = categories.find((c) => c.type === defaultType);
       setCategoryId(firstCat?.id || '');
       setCardId(defaultType === 'expense' ? defaultCardId || '' : '');
+      setInstallmentsCount(1);
+      setAmountMode('total');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingTransaction, defaultType, defaultCardId]);
@@ -76,7 +92,11 @@ export function TransactionModal({
     }
   }, [type, filteredCategories, categoryId, open]);
 
+  const parsedAmountPreviewCents = useMemo(() => parseBRLInputToCents(amountInput), [amountInput]);
+
   if (!open) return null;
+
+  const isInstallmentFlow = !editingTransaction && type === 'expense' && installmentsCount > 1;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,7 +125,11 @@ export function TransactionModal({
       return;
     }
 
-    const chosenCard = type === 'expense' && cardId ? cards.find((c) => c.id === cardId) : undefined;
+    const isBoletoSelected = type === 'expense' && cardId === '__boleto__';
+    const chosenCard =
+      type === 'expense' && cardId && cardId !== '__boleto__'
+        ? cards.find((c) => c.id === cardId)
+        : undefined;
     const resolvedCardId = chosenCard?.id || '';
     const resolvedCardName = chosenCard?.name || '';
 
@@ -122,7 +146,27 @@ export function TransactionModal({
           notes,
           cardId: resolvedCardId,
           cardName: resolvedCardName,
+          isBoleto: isBoletoSelected,
+          boletoPaid: isBoletoSelected ? Boolean(editingTransaction.boletoPaid) : false,
         });
+      } else if (isInstallmentFlow) {
+        await createInstallmentTransactionsBatch(
+          uid,
+          {
+            description: trimmedDesc,
+            amountCents,
+            type,
+            categoryId: chosenCategory.id,
+            categoryName: chosenCategory.name,
+            date,
+            notes,
+            cardId: resolvedCardId,
+            cardName: resolvedCardName,
+            isBoleto: isBoletoSelected,
+          },
+          installmentsCount,
+          amountMode === 'total'
+        );
       } else {
         await createTransaction(uid, {
           description: trimmedDesc,
@@ -134,12 +178,13 @@ export function TransactionModal({
           notes,
           cardId: resolvedCardId,
           cardName: resolvedCardName,
+          isBoleto: isBoletoSelected,
         });
       }
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Erro ao salvar movimentação. Tente novamente.'
+        formatUserErrorMessage(err, 'Erro ao salvar movimentação. Tente novamente.')
       );
     } finally {
       setSaving(false);
@@ -152,7 +197,7 @@ export function TransactionModal({
       role="dialog"
       aria-modal="true"
     >
-      <div className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
+      <div className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h2 className="font-display text-lg font-semibold text-slate-100">
             {editingTransaction ? 'Editar movimentação' : 'Nova movimentação'}
@@ -183,7 +228,10 @@ export function TransactionModal({
             </button>
             <button
               type="button"
-              onClick={() => setType('income')}
+              onClick={() => {
+                setType('income');
+                setInstallmentsCount(1);
+              }}
               className={`py-2 px-3 rounded-md text-xs font-medium transition-colors ${
                 type === 'income'
                   ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30'
@@ -207,7 +255,7 @@ export function TransactionModal({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               maxLength={120}
-              placeholder={type === 'income' ? 'Ex.: Salário mensal' : 'Ex.: Supermercado'}
+              placeholder={type === 'income' ? 'Ex.: Salário mensal' : 'Ex.: Supermercado ou Notebook'}
               className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
             />
           </div>
@@ -215,7 +263,11 @@ export function TransactionModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Valor (R$) *
+                {isInstallmentFlow && amountMode === 'installment'
+                  ? 'Valor da parcela (R$) *'
+                  : isInstallmentFlow
+                  ? 'Valor total da compra (R$) *'
+                  : 'Valor (R$) *'}
               </label>
               <input
                 type="text"
@@ -228,7 +280,9 @@ export function TransactionModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Data *</label>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                {isInstallmentFlow ? 'Data da 1ª parcela *' : 'Data *'}
+              </label>
               <input
                 type="date"
                 value={date}
@@ -257,24 +311,78 @@ export function TransactionModal({
             </select>
           </div>
 
-          {type === 'expense' && cards.length > 0 && (
+          {type === 'expense' && (
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Cartão (opcional)
+                Cartão ou Boleto (aba Faturas)
               </label>
               <select
                 value={cardId}
                 onChange={(e) => setCardId(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
               >
-                <option value="">Nenhum (Conta / Pix / Dinheiro)</option>
+                <option value="">Conta / Pix / Dinheiro (sem fatura)</option>
+                <option value="__boleto__">Boleto (entra na aba Faturas)</option>
                 {cards.map((card) => (
                   <option key={card.id} value={card.id}>
-                    {card.name}
+                    Cartão: {card.name}
                     {card.lastDigits ? ` (•••• ${card.lastDigits})` : ''}
                   </option>
                 ))}
               </select>
+            </div>
+          )}
+
+          {/* Installments Option (New Expenses Only) */}
+          {!editingTransaction && type === 'expense' && (
+            <div className="p-3.5 rounded-lg bg-[#0B1120] border border-slate-800 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Parcelamento
+                  </label>
+                  <select
+                    value={installmentsCount}
+                    onChange={(e) => setInstallmentsCount(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#111827] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100 font-mono-tabular"
+                  >
+                    <option value={1}>À vista (1x)</option>
+                    {Array.from({ length: 47 }, (_, i) => i + 2).map((n) => (
+                      <option key={n} value={n}>
+                        Parcelado em {n}x mensais
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {installmentsCount > 1 && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      O valor informado é
+                    </label>
+                    <select
+                      value={amountMode}
+                      onChange={(e) => setAmountMode(e.target.value as 'total' | 'installment')}
+                      className="w-full px-3 py-2 rounded-lg bg-[#111827] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+                    >
+                      <option value="total">Valor total da compra</option>
+                      <option value="installment">Valor de cada parcela</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {installmentsCount > 1 && parsedAmountPreviewCents && (
+                <p className="text-[11px] text-blue-300 font-mono-tabular">
+                  {amountMode === 'total'
+                    ? `Serão lançadas ${installmentsCount} parcelas mensais de aprox. ${formatCurrencyBRL(
+                        Math.round(parsedAmountPreviewCents / installmentsCount)
+                      )} (total ${formatCurrencyBRL(parsedAmountPreviewCents)}).`
+                    : `Serão lançadas ${installmentsCount} parcelas mensais de ${formatCurrencyBRL(
+                        parsedAmountPreviewCents
+                      )} (total ${formatCurrencyBRL(parsedAmountPreviewCents * installmentsCount)}).`}
+                </p>
+              )}
             </div>
           )}
 
@@ -305,7 +413,13 @@ export function TransactionModal({
               disabled={saving}
               className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors"
             >
-              {saving ? 'Salvando...' : editingTransaction ? 'Salvar alterações' : 'Cadastrar'}
+              {saving
+                ? 'Salvando...'
+                : editingTransaction
+                ? 'Salvar alterações'
+                : isInstallmentFlow
+                ? `Lançar ${installmentsCount}x`
+                : 'Cadastrar'}
             </button>
           </div>
         </form>

@@ -92,6 +92,10 @@
         "isDefault": {
           "type": "boolean"
         },
+        "monthlyLimitCents": {
+          "type": "integer",
+          "description": "Limite mensal opcional da categoria em centavos inteiros (0 quando sem limite)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -164,6 +168,35 @@
           "type": "string",
           "maxLength": 50
         },
+        "installmentGroupId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "installmentNumber": {
+          "type": "integer",
+          "description": "Número da parcela atual (1 a 120)."
+        },
+        "installmentTotal": {
+          "type": "integer",
+          "description": "Quantidade total de parcelas (1 a 120)."
+        },
+        "isInvoicePayment": {
+          "type": "boolean",
+          "description": "Indica pagamento conciliado de fatura de cartão para evitar dupla contagem de despesas."
+        },
+        "invoiceMonthKey": {
+          "type": "string",
+          "maxLength": 7,
+          "description": "Competência YYYY-MM da fatura conciliada."
+        },
+        "isBoleto": {
+          "type": "boolean",
+          "description": "Indica despesa registrada como boleto bancário exibida na aba Faturas."
+        },
+        "boletoPaid": {
+          "type": "boolean",
+          "description": "Indica se o boleto já foi marcado como pago na aba Faturas."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -181,6 +214,210 @@
         "categoryId",
         "categoryName",
         "date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecurringTransaction": {
+      "title": "RecurringTransaction",
+      "description": "Regra de receita ou despesa recorrente mensal pertencente ao usuário.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Valor recorrente positivo em centavos inteiros."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"]
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "cardId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cardName": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "isBoleto": {
+          "type": "boolean",
+          "description": "Indica que a despesa recorrente deve entrar como boleto na aba Faturas."
+        },
+        "dayOfMonth": {
+          "type": "integer",
+          "description": "Dia do mês de vencimento ou lançamento (1 a 31)."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "lastGeneratedMonth": {
+          "type": "string",
+          "maxLength": 7,
+          "description": "Último mês gerado no formato YYYY-MM ou string vazia."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "description",
+        "amountCents",
+        "type",
+        "categoryId",
+        "categoryName",
+        "dayOfMonth",
+        "active",
+        "lastGeneratedMonth",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancialGoal": {
+      "title": "FinancialGoal",
+      "description": "Meta financeira pessoal ou reserva de emergência com acompanhamento de progresso.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "targetCents": {
+          "type": "integer",
+          "description": "Valor-alvo da meta em centavos inteiros."
+        },
+        "currentCents": {
+          "type": "integer",
+          "description": "Valor já acumulado para a meta em centavos inteiros."
+        },
+        "deadline": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Prazo opcional YYYY-MM-DD ou string vazia."
+        },
+        "color": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "title",
+        "targetCents",
+        "currentCents",
+        "deadline",
+        "color",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CategoryRule": {
+      "title": "CategoryRule",
+      "description": "Regra automática de categorização aprendida a partir de descrições.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "type": {
+          "type": "string",
+          "enum": ["income", "expense"]
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "cardId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cardName": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "pattern",
+        "type",
+        "categoryId",
+        "categoryName",
         "createdAt",
         "updatedAt"
       ]
@@ -592,6 +829,18 @@
     "/users/{uid}/cards/{cardId}": {
       "schema": { "$ref": "#/entities/CreditCard" },
       "description": "Cartões de crédito/débito isolados por usuário."
+    },
+    "/users/{uid}/recurringTransactions/{recurringId}": {
+      "schema": { "$ref": "#/entities/RecurringTransaction" },
+      "description": "Regras de receitas e contas recorrentes mensais isoladas por usuário."
+    },
+    "/users/{uid}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/FinancialGoal" },
+      "description": "Metas financeiras e reserva de emergência isoladas por usuário."
+    },
+    "/users/{uid}/categoryRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/CategoryRule" },
+      "description": "Regras automáticas de categorização por palavra-chave isoladas por usuário."
     },
     "/users/{uid}/assistantConversations/{conversationId}": {
       "schema": { "$ref": "#/entities/AssistantConversation" },

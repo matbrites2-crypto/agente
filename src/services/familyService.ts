@@ -309,17 +309,23 @@ export async function deleteFamilyGroup(
       )
     );
     for (const cDoc of convSnap.docs) {
-      const msgSnap = await getDocs(
-        query(
-          collection(db, 'families', family.familyId, 'assistantConversations', cDoc.id, 'messages'),
-          where('familyId', '==', family.familyId),
-          limit(100)
-        )
-      );
-      const msgBatch = writeBatch(db);
-      msgSnap.docs.forEach((m) => msgBatch.delete(m.ref));
-      msgBatch.delete(cDoc.ref);
-      await msgBatch.commit();
+      while (true) {
+        const msgSnap = await getDocs(
+          query(
+            collection(db, 'families', family.familyId, 'assistantConversations', cDoc.id, 'messages'),
+            where('familyId', '==', family.familyId),
+            limit(400)
+          )
+        );
+        if (msgSnap.empty) break;
+
+        const msgBatch = writeBatch(db);
+        msgSnap.docs.forEach((m) => msgBatch.delete(m.ref));
+        await msgBatch.commit();
+
+        if (msgSnap.size < 400) break;
+      }
+      await deleteDoc(cDoc.ref);
     }
 
     const summariesSnap = await getDocs(
@@ -456,6 +462,10 @@ export function subscribeFamilyConversations(
       onData(items);
     },
     (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -483,6 +493,10 @@ export function subscribeFamilyMessages(
       onData(items);
     },
     (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -567,17 +581,24 @@ export async function deleteFamilyConversation(
 ): Promise<void> {
   const path = `families/${familyId}/assistantConversations/${conversationId}`;
   try {
-    const msgSnap = await getDocs(
-      query(
-        collection(db, 'families', familyId, 'assistantConversations', conversationId, 'messages'),
-        where('familyId', '==', familyId),
-        limit(100)
-      )
-    );
-    const batch = writeBatch(db);
-    msgSnap.docs.forEach((m) => batch.delete(m.ref));
-    batch.delete(doc(db, 'families', familyId, 'assistantConversations', conversationId));
-    await batch.commit();
+    while (true) {
+      const msgSnap = await getDocs(
+        query(
+          collection(db, 'families', familyId, 'assistantConversations', conversationId, 'messages'),
+          where('familyId', '==', familyId),
+          limit(400)
+        )
+      );
+      if (msgSnap.empty) break;
+
+      const batch = writeBatch(db);
+      msgSnap.docs.forEach((m) => batch.delete(m.ref));
+      await batch.commit();
+
+      if (msgSnap.size < 400) break;
+    }
+
+    await deleteDoc(doc(db, 'families', familyId, 'assistantConversations', conversationId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

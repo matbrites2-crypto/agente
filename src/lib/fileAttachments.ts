@@ -1,8 +1,9 @@
 import * as XLSX from 'xlsx';
 import { AssistantAttachment } from '../types/finance';
 
-export const MAX_ATTACHMENTS = 3;
-export const MAX_TOTAL_BYTES = 3_200_000; // Safe margin below Vercel 4.5MB limit after base64
+export const MAX_ATTACHMENTS = 10;
+export const MAX_FILE_BYTES = 3_000_000; // Per-file cap so base64 fits within Vercel 4.5MB payload limit
+export const MAX_BATCH_BYTES = 2_600_000; // Max raw payload per API batch request
 
 const TEXT_EXTENSIONS = new Set(['csv', 'txt', 'ofx', 'qif', 'json', 'tsv']);
 const EXCEL_EXTENSIONS = new Set(['xlsx', 'xls']);
@@ -48,9 +49,10 @@ async function compressImageIfNeeded(
   file: File
 ): Promise<{ base64: string; mimeType: string; sizeBytes: number }> {
   const mime = (file.type || inferImageMimeFromName(file.name)).toLowerCase();
-  const compressible = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp';
+  const compressible =
+    mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp';
 
-  if (!compressible || file.size <= 900_000) {
+  if (!compressible || file.size <= 220_000) {
     const base64 = await readFileAsBase64(file);
     return {
       base64,
@@ -64,7 +66,7 @@ async function compressImageIfNeeded(
     const img = new Image();
     img.onload = () => {
       try {
-        const maxDim = 1600;
+        const maxDim = 1280;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
@@ -81,7 +83,7 @@ async function compressImageIfNeeded(
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
         URL.revokeObjectURL(url);
         const base64 = dataUrl.split(',')[1] || '';
         const approxBytes = Math.round((base64.length * 3) / 4);
@@ -152,7 +154,7 @@ export async function processSelectedFile(file: File): Promise<AssistantAttachme
 
   // 3. PDF documents
   if (ext === 'pdf' || mime === 'application/pdf') {
-    if (file.size > MAX_TOTAL_BYTES) {
+    if (file.size > MAX_FILE_BYTES) {
       throw new Error(
         `O PDF "${file.name}" é maior que 3 MB. Envie um PDF menor ou dividido por página.`
       );
@@ -171,7 +173,7 @@ export async function processSelectedFile(file: File): Promise<AssistantAttachme
   // 4. Photos & Images
   if (IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/')) {
     const processed = await compressImageIfNeeded(file);
-    if (processed.sizeBytes > MAX_TOTAL_BYTES) {
+    if (processed.sizeBytes > MAX_FILE_BYTES) {
       throw new Error(`A imagem "${file.name}" excedeu o limite de 3 MB.`);
     }
     return {
@@ -187,6 +189,45 @@ export async function processSelectedFile(file: File): Promise<AssistantAttachme
   throw new Error(
     `Formato não suportado para "${file.name}". Use PDF, fotos (JPG, PNG, WEBP) ou planilhas/arquivos (XLSX, CSV, OFX, TXT).`
   );
+}
+
+export function splitAttachmentsIntoBatches(
+  items: AssistantAttachment[],
+  maxBatchBytes: number = MAX_BATCH_BYTES
+): AssistantAttachment[][] {
+  if (items.length === 0) return [];
+
+  const batches: AssistantAttachment[][] = [];
+  let currentBatch: AssistantAttachment[] = [];
+  let currentBytes = 0;
+
+  for (const item of items) {
+    // Isolate each binary PDF in its own batch so multi-page invoices don't compete for latency/output tokens
+    if (item.kind === 'binary' && item.mimeType === 'application/pdf') {
+      if (currentBatch.length > 0) {
+        batches.push(currentBatch);
+        currentBatch = [];
+        currentBytes = 0;
+      }
+      batches.push([item]);
+      continue;
+    }
+
+    if (currentBatch.length > 0 && currentBytes + item.sizeBytes > maxBatchBytes) {
+      batches.push(currentBatch);
+      currentBatch = [item];
+      currentBytes = item.sizeBytes;
+    } else {
+      currentBatch.push(item);
+      currentBytes += item.sizeBytes;
+    }
+  }
+
+  if (currentBatch.length > 0) {
+    batches.push(currentBatch);
+  }
+
+  return batches;
 }
 
 export function formatBytes(bytes: number): string {

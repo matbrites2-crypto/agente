@@ -2,14 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Check,
-  CheckCircle2,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
   MessageSquarePlus,
   Paperclip,
   Pencil,
-  PlusCircle,
   Send,
   Sparkles,
   Trash2,
@@ -24,15 +22,18 @@ import {
   AvatarMood,
   resolveAvatarId,
 } from './AssistantAvatar';
+import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
 import { buildFamilyContextForAI, buildFinancialContextForAI } from '../lib/analytics';
+import { applyCategoryRulesToSuggestions } from '../lib/importIntelligence';
 import {
   formatBytes,
   MAX_ATTACHMENTS,
-  MAX_TOTAL_BYTES,
   processSelectedFile,
+  splitAttachmentsIntoBatches,
 } from '../lib/fileAttachments';
 import {
   formatCentsForInput,
+  formatUserErrorMessage,
   getTodaySaoPauloISO,
   parseBRLInputToCents,
 } from '../lib/formatters';
@@ -59,15 +60,17 @@ import {
   AssistantConversation,
   AssistantMessage,
   Category,
+  CategoryRule,
   CreditCard,
   FamilyConversation,
   FamilyGroup,
   FamilyMember,
   FamilyMemberSummary,
   FamilyMessage,
+  FinancialGoal,
+  RecurringTransaction,
   SuggestedTransaction,
   Transaction,
-  TransactionType,
   UserProfile,
 } from '../types/finance';
 
@@ -77,6 +80,9 @@ interface AssistantViewProps {
   transactions: Transaction[];
   categories: Category[];
   cards: CreditCard[];
+  recurringTransactions?: RecurringTransaction[];
+  goals?: FinancialGoal[];
+  categoryRules?: CategoryRule[];
   selectedMonth: number;
   selectedYear: number;
   family: FamilyGroup | null;
@@ -111,6 +117,9 @@ export function AssistantView({
   transactions,
   categories,
   cards,
+  recurringTransactions = [],
+  goals = [],
+  categoryRules = [],
   selectedMonth,
   selectedYear,
   family,
@@ -158,6 +167,33 @@ export function AssistantView({
   const hasPickedPersonalRef = useRef(false);
   const hasPickedFamilyRef = useRef(false);
   const tipIndexRef = useRef(0);
+  const happyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (happyTimerRef.current) clearTimeout(happyTimerRef.current);
+      if (speakingTimerRef.current) clearTimeout(speakingTimerRef.current);
+    };
+  }, []);
+
+  const triggerHappyReact = (durationMs = 2200) => {
+    if (happyTimerRef.current) clearTimeout(happyTimerRef.current);
+    setIsHappyReact(true);
+    happyTimerRef.current = setTimeout(() => {
+      setIsHappyReact(false);
+      happyTimerRef.current = null;
+    }, durationMs);
+  };
+
+  const triggerSpeakingReact = (durationMs = 2600) => {
+    if (speakingTimerRef.current) clearTimeout(speakingTimerRef.current);
+    setIsSpeaking(true);
+    speakingTimerRef.current = setTimeout(() => {
+      setIsSpeaking(false);
+      speakingTimerRef.current = null;
+    }, durationMs);
+  };
 
   const today = getTodaySaoPauloISO();
   const usedToday = profile?.aiLastRequestDate === today ? profile?.aiRequestsToday ?? 0 : 0;
@@ -226,8 +262,17 @@ export function AssistantView({
   }, [personalMessages, familyMessages, suggestedItems, sending, effectiveMode]);
 
   const personalContext = useMemo(
-    () => buildFinancialContextForAI(transactions, categories, selectedMonth, selectedYear),
-    [transactions, categories, selectedMonth, selectedYear]
+    () =>
+      buildFinancialContextForAI(
+        transactions,
+        categories,
+        selectedMonth,
+        selectedYear,
+        recurringTransactions,
+        goals,
+        cards
+      ),
+    [transactions, categories, selectedMonth, selectedYear, recurringTransactions, goals, cards]
   );
 
   const familyContext = useMemo(() => {
@@ -279,8 +324,7 @@ export function AssistantView({
     const line = interactiveLines[tipIndexRef.current % interactiveLines.length];
     tipIndexRef.current += 1;
     setAvatarTip(line);
-    setIsHappyReact(true);
-    setTimeout(() => setIsHappyReact(false), 2200);
+    triggerHappyReact(2200);
   };
 
   const handleSavePersona = async (e: React.FormEvent) => {
@@ -296,11 +340,10 @@ export function AssistantView({
       await updateUserAssistantPersona(user.uid, trimmed, draftAvatar);
       setPersonaOpen(false);
       setAvatarTip(`Pronto! Agora eu sou ${trimmed}. Vamos cuidar das suas finanças!`);
-      setIsHappyReact(true);
-      setTimeout(() => setIsHappyReact(false), 2400);
+      triggerHappyReact(2400);
     } catch (err) {
       setPersonaError(
-        err instanceof Error ? err.message : 'Não foi possível salvar a personalização.'
+        formatUserErrorMessage(err, 'Não foi possível salvar a personalização.')
       );
     } finally {
       setSavingPersona(false);
@@ -317,20 +360,17 @@ export function AssistantView({
       return;
     }
 
-    const incomingFiles = Array.from(fileList).slice(0, remainingSlots);
-    const processed: AssistantAttachment[] = [];
-    let currentBytes = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
+    const incomingFiles = Array.from(fileList);
+    if (incomingFiles.length > remainingSlots) {
+      setErrorMsg(
+        `Limite de ${MAX_ATTACHMENTS} arquivos: apenas os ${remainingSlots} primeiros arquivos adicionais foram carregados.`
+      );
+    }
 
-    for (const f of incomingFiles) {
+    const processed: AssistantAttachment[] = [];
+    for (const f of incomingFiles.slice(0, remainingSlots)) {
       try {
         const item = await processSelectedFile(f);
-        if (currentBytes + item.sizeBytes > MAX_TOTAL_BYTES) {
-          setErrorMsg(
-            `O total dos anexos ultrapassou o limite de 3 MB. Remova um arquivo ou envie separadamente.`
-          );
-          break;
-        }
-        currentBytes += item.sizeBytes;
         processed.push(item);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Erro ao processar arquivo anexado.');
@@ -424,83 +464,108 @@ export function AssistantView({
               content: m.content,
             }));
 
-      const res = await fetch('/api/assistant', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          mode: effectiveMode,
-          familyName: family?.name,
-          assistantName: activeAssistantName,
-          question: trimmed,
-          history: recentHistory,
-          financialContext:
-            effectiveMode === 'family' && familyContext ? familyContext : personalContext,
-          categories: categories.map((c) => ({ id: c.id, name: c.name, type: c.type })),
-          cards: cards.map((card) => ({
-            id: card.id,
-            name: card.name,
-            lastDigits: card.lastDigits,
-          })),
-          attachments: currentAttachments.map((a) => ({
-            name: a.name,
-            mimeType: a.mimeType,
-            kind: a.kind,
-            data: a.data,
-          })),
-        }),
-      });
+      const batches =
+        currentAttachments.length > 0 ? splitAttachmentsIntoBatches(currentAttachments) : [[]];
+      const allReplies: string[] = [];
+      const allSuggestions: SuggestedTransaction[] = [];
 
-      const rawResponseText = await res.text();
-      let data: {
-        reply?: string;
-        suggestedTransactions?: Array<
-          Omit<SuggestedTransaction, 'localId' | 'selected' | 'saved'>
-        >;
-        error?: string;
-      } = {};
+      for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+        const batch = batches[batchIdx];
+        const res = await fetch('/api/assistant', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            mode: effectiveMode,
+            familyName: family?.name,
+            assistantName: activeAssistantName,
+            question: trimmed,
+            history: recentHistory,
+            financialContext:
+              effectiveMode === 'family' && familyContext ? familyContext : personalContext,
+            categories: categories.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+            cards: cards.map((card) => ({
+              id: card.id,
+              name: card.name,
+              lastDigits: card.lastDigits,
+            })),
+            attachments: batch.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              kind: a.kind,
+              data: a.data,
+            })),
+          }),
+        });
 
-      if (rawResponseText) {
+        const rawResponseText = await res.text();
+        let data: {
+          reply?: string;
+          suggestedTransactions?: Array<
+            Omit<SuggestedTransaction, 'localId' | 'selected' | 'saved'>
+          >;
+          error?: string;
+        } = {};
+
+        if (rawResponseText) {
+          try {
+            data = JSON.parse(rawResponseText);
+          } catch {
+            if (res.status === 413) {
+              throw new Error(
+                'O arquivo enviado é muito grande para o servidor. Tente enviar uma imagem menor ou menos páginas.'
+              );
+            }
+            if (res.status === 502 || res.status === 503 || res.status === 504) {
+              throw new Error(
+                `O servidor demorou para responder ou reiniciou durante a consulta (HTTP ${res.status}). Tente novamente em instantes.`
+              );
+            }
+            if (res.status === 404 || rawResponseText.trimStart().startsWith('<')) {
+              throw new Error(
+                `Rota /api/assistant indisponível (HTTP ${res.status}). Verifique se a pasta api/ e o arquivo vercel.json foram enviados ao GitHub.`
+              );
+            }
+            throw new Error(
+              `O servidor retornou uma resposta inesperada (HTTP ${res.status}). Verifique se os arquivos da pasta api/ foram atualizados no GitHub e se GEMINI_API_KEY está na Vercel.`
+            );
+          }
+        }
+
+        if (!res.ok) {
+          throw new Error(data.error || 'Erro ao consultar o assistente financeiro.');
+        }
+
         try {
-          data = JSON.parse(rawResponseText);
-        } catch {
-          if (res.status === 413) {
-            throw new Error(
-              'O arquivo enviado é muito grande para o servidor. Tente enviar uma imagem menor ou menos páginas.'
-            );
-          }
-          if (res.status === 504) {
-            throw new Error(
-              'A análise demorou mais que o tempo limite do servidor. Tente enviar um arquivo menor.'
-            );
-          }
-          if (res.status === 404 || rawResponseText.trimStart().startsWith('<')) {
-            throw new Error(
-              `Rota /api/assistant indisponível (HTTP ${res.status}). Verifique se a pasta api/ e o arquivo vercel.json foram enviados ao GitHub.`
-            );
-          }
-          throw new Error(
-            `O servidor retornou uma resposta inesperada (HTTP ${res.status}). Verifique se os arquivos da pasta api/ foram atualizados no GitHub e se GEMINI_API_KEY está na Vercel.`
+          await incrementAiDailyUsage(user.uid, profile);
+        } catch (quotaErr) {
+          console.warn('Falha não crítica ao atualizar contador diário:', quotaErr);
+        }
+
+        if (typeof data.reply === 'string' && data.reply.trim()) {
+          allReplies.push(
+            batches.length > 1 ? `[Lote ${batchIdx + 1}/${batches.length}] ${data.reply.trim()}` : data.reply.trim()
           );
+        }
+
+        if (Array.isArray(data.suggestedTransactions) && data.suggestedTransactions.length > 0) {
+          data.suggestedTransactions.forEach((item, idx) => {
+            allSuggestions.push({
+              ...item,
+              localId: `sug_${Date.now()}_${batchIdx}_${idx}`,
+              selected: true,
+              saved: false,
+            });
+          });
         }
       }
 
-      if (!res.ok) {
-        throw new Error(data.error || 'Erro ao consultar o assistente financeiro.');
-      }
-
       const replyText =
-        typeof data.reply === 'string' && data.reply.trim()
-          ? data.reply.trim()
+        allReplies.length > 0
+          ? allReplies.join('\n\n')
           : 'Solicitação processada pelo assistente.';
-
-      try {
-        await incrementAiDailyUsage(user.uid, profile);
-      } catch (quotaErr) {
-        console.warn('Falha não crítica ao atualizar contador diário:', quotaErr);
-      }
 
       if (effectiveMode === 'family' && family) {
         await addFamilyMessage(
@@ -515,30 +580,28 @@ export function AssistantView({
         await addMessageToConversation(user.uid, targetConvId, 'assistant', replyText);
       }
 
-      setIsSpeaking(true);
-      setTimeout(() => setIsSpeaking(false), 2600);
+      triggerSpeakingReact(2600);
 
-      if (Array.isArray(data.suggestedTransactions) && data.suggestedTransactions.length > 0) {
-        const mapped: SuggestedTransaction[] = data.suggestedTransactions.map(
-          (item: Omit<SuggestedTransaction, 'localId' | 'selected' | 'saved'>, idx: number) => ({
-            ...item,
-            localId: `sug_${Date.now()}_${idx}`,
-            selected: true,
-            saved: false,
-          })
+      if (allSuggestions.length > 0) {
+        const ruledSuggestions = applyCategoryRulesToSuggestions(
+          allSuggestions,
+          categoryRules,
+          cards,
+          categories
         );
         const drafts: Record<string, string> = {};
-        mapped.forEach((m) => {
+        ruledSuggestions.forEach((m) => {
           drafts[m.localId] = formatCentsForInput(m.amountCents);
         });
         setAmountDrafts(drafts);
-        setSuggestedItems(mapped);
+        setSuggestedItems(ruledSuggestions);
       }
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível processar sua solicitação. Tente novamente.'
+        formatUserErrorMessage(
+          err,
+          'Não foi possível processar sua solicitação. Tente novamente.'
+        )
       );
     } finally {
       setSending(false);
@@ -562,6 +625,7 @@ export function AssistantView({
           if (patch.type === 'income') {
             updated.cardId = '';
             updated.cardName = '';
+            updated.isBoleto = false;
           }
         }
         return updated;
@@ -614,6 +678,7 @@ export function AssistantView({
           notes: item.notes,
           cardId: matchedCard?.id || '',
           cardName: matchedCard?.name || '',
+          isBoleto: item.type === 'expense' && !matchedCard && Boolean(item.isBoleto),
         });
         savedIds.add(item.localId);
         savedCount += 1;
@@ -627,8 +692,7 @@ export function AssistantView({
           savedCount === 1 ? 'movimentação adicionada' : 'movimentações adicionadas'
         } ao seu extrato com sucesso.`
       );
-      setIsHappyReact(true);
-      setTimeout(() => setIsHappyReact(false), 2500);
+      triggerHappyReact(2500);
     } catch (err) {
       if (savedIds.size > 0) {
         setSuggestedItems((prev) =>
@@ -636,7 +700,7 @@ export function AssistantView({
         );
       }
       setErrorMsg(
-        err instanceof Error ? err.message : 'Erro ao salvar os lançamentos selecionados.'
+        formatUserErrorMessage(err, 'Erro ao salvar os lançamentos selecionados.')
       );
     } finally {
       setSavingBatch(false);
@@ -644,22 +708,27 @@ export function AssistantView({
   };
 
   const handleDeleteConversation = async (convId: string) => {
-    if (effectiveMode === 'family' && family) {
-      await deleteFamilyConversation(family.familyId, convId);
-      if (activeFamilyId === convId) {
-        setActiveFamilyId(null);
-        setFamilyMessages([]);
+    setErrorMsg(null);
+    try {
+      if (effectiveMode === 'family' && family) {
+        await deleteFamilyConversation(family.familyId, convId);
+        if (activeFamilyId === convId) {
+          setActiveFamilyId(null);
+          setFamilyMessages([]);
+        }
+      } else {
+        await deleteConversation(user.uid, convId);
+        if (activePersonalId === convId) {
+          setActivePersonalId(null);
+          setPersonalMessages([]);
+        }
       }
-    } else {
-      await deleteConversation(user.uid, convId);
-      if (activePersonalId === convId) {
-        setActivePersonalId(null);
-        setPersonalMessages([]);
-      }
+    } catch (err) {
+      setErrorMsg(
+        formatUserErrorMessage(err, 'Não foi possível excluir a conversa selecionada.')
+      );
     }
   };
-
-  const pendingSelectedCount = suggestedItems.filter((i) => i.selected && !i.saved).length;
 
   return (
     <div className="space-y-4">
@@ -979,233 +1048,60 @@ export function AssistantView({
             )}
 
             {/* Review & Confirm Extracted Transactions Panel */}
-            {suggestedItems.length > 0 && (
-              <div className="bg-[#0B1120] border border-blue-500/40 rounded-xl p-4 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-display text-sm font-semibold text-slate-100">
-                      Lançamentos identificados para revisão ({suggestedItems.length})
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Confira ou edite os campos antes de adicionar ao seu extrato.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {cards.length > 0 && (
-                      <select
-                        aria-label="Aplicar cartão a todas as despesas sugeridas"
-                        defaultValue=""
-                        onChange={(e) => {
-                          const chosenId = e.target.value;
-                          const chosen = cards.find((c) => c.id === chosenId);
-                          setSuggestedItems((prev) =>
-                            prev.map((item) =>
-                              !item.saved && item.type === 'expense'
-                                ? {
-                                    ...item,
-                                    cardId: chosen?.id || '',
-                                    cardName: chosen?.name || '',
-                                  }
-                                : item
-                            )
-                          );
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#111827] border border-slate-700 text-xs text-slate-200"
-                      >
-                        <option value="">Definir cartão em lote...</option>
-                        {cards.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            Todas no {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setSuggestedItems([])}
-                      className="px-3 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-300"
-                    >
-                      Fechar
-                    </button>
-                    {pendingSelectedCount > 0 && (
-                      <button
-                        type="button"
-                        disabled={savingBatch}
-                        onClick={handleSaveSelectedSuggestions}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
-                      >
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        {savingBatch
-                          ? 'Salvando...'
-                          : `Adicionar selecionados (${pendingSelectedCount})`}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {saveSuccessMsg && (
-                  <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-800/60 text-xs text-emerald-300 flex items-center justify-between gap-2">
-                    <span>{saveSuccessMsg}</span>
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => onNavigateTab('cards')}
-                        className="font-medium underline text-emerald-200 whitespace-nowrap"
-                      >
-                        Ver em Cartões
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onNavigateTab('transactions')}
-                        className="font-medium underline text-emerald-200 whitespace-nowrap"
-                      >
-                        Ver em Movimentações
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                  {suggestedItems.map((item) => {
-                    const filteredCats = categories.filter((c) => c.type === item.type);
-                    return (
-                      <div
-                        key={item.localId}
-                        className={`p-3 rounded-lg border grid grid-cols-1 md:grid-cols-12 gap-2 items-center ${
-                          item.saved
-                            ? 'bg-emerald-950/20 border-emerald-800/50'
-                            : 'bg-[#111827] border-slate-800'
-                        }`}
-                      >
-                        <div className="md:col-span-3 flex items-center gap-2.5">
-                          {item.saved ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                          ) : (
-                            <input
-                              type="checkbox"
-                              checked={item.selected}
-                              onChange={(e) =>
-                                handleUpdateSuggestion(item.localId, {
-                                  selected: e.target.checked,
-                                })
-                              }
-                              className="rounded border-slate-700 bg-[#0B1120] text-blue-600"
-                              aria-label="Selecionar lançamento"
-                            />
-                          )}
-                          <input
-                            type="text"
-                            disabled={item.saved}
-                            value={item.description}
-                            maxLength={120}
-                            onChange={(e) =>
-                              handleUpdateSuggestion(item.localId, {
-                                description: e.target.value,
-                              })
-                            }
-                            className="w-full px-2.5 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
-                          />
-                        </div>
-
-                        <div className="md:col-span-2">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            disabled={item.saved}
-                            value={amountDrafts[item.localId] ?? ''}
-                            onChange={(e) =>
-                              setAmountDrafts((prev) => ({
-                                ...prev,
-                                [item.localId]: e.target.value,
-                              }))
-                            }
-                            className="w-full px-2.5 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular disabled:opacity-60"
-                          />
-                        </div>
-
-                        <div className="md:col-span-1">
-                          <select
-                            disabled={item.saved}
-                            value={item.type}
-                            onChange={(e) =>
-                              handleUpdateSuggestion(item.localId, {
-                                type: e.target.value as TransactionType,
-                              })
-                            }
-                            className="w-full px-1.5 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
-                          >
-                            <option value="expense">Desp.</option>
-                            <option value="income">Rec.</option>
-                          </select>
-                        </div>
-
-                        <div className="md:col-span-2">
-                          <select
-                            disabled={item.saved}
-                            value={item.categoryId}
-                            onChange={(e) => {
-                              const found = filteredCats.find((c) => c.id === e.target.value);
-                              handleUpdateSuggestion(item.localId, {
-                                categoryId: e.target.value,
-                                categoryName: found?.name || item.categoryName,
-                              });
-                            }}
-                            className="w-full px-2 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
-                          >
-                            {filteredCats.map((cat) => (
-                              <option key={cat.id} value={cat.id}>
-                                {cat.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="md:col-span-2">
-                          {cards.length > 0 && item.type === 'expense' ? (
-                            <select
-                              disabled={item.saved}
-                              value={item.cardId || ''}
-                              onChange={(e) => {
-                                const foundCard = cards.find((c) => c.id === e.target.value);
-                                handleUpdateSuggestion(item.localId, {
-                                  cardId: foundCard?.id || '',
-                                  cardName: foundCard?.name || '',
-                                });
-                              }}
-                              className="w-full px-2 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 disabled:opacity-60"
-                            >
-                              <option value="">Sem cartão</option>
-                              {cards.map((card) => (
-                                <option key={card.id} value={card.id}>
-                                  {card.name}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span className="block px-2 py-1.5 text-[11px] text-slate-500">
-                              Conta / Pix
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="md:col-span-2">
-                          <input
-                            type="date"
-                            disabled={item.saved}
-                            value={item.date}
-                            onChange={(e) =>
-                              handleUpdateSuggestion(item.localId, { date: e.target.value })
-                            }
-                            className="w-full px-2 py-1.5 rounded bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular disabled:opacity-60"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <SuggestedTransactionsPanel
+              uid={user.uid}
+              items={suggestedItems}
+              amountDrafts={amountDrafts}
+              categories={categories}
+              cards={cards}
+              existingTransactions={transactions}
+              categoryRules={categoryRules}
+              savingBatch={savingBatch}
+              saveSuccessMsg={saveSuccessMsg}
+              onUpdateItem={handleUpdateSuggestion}
+              onChangeAmountDraft={(localId, value) =>
+                setAmountDrafts((prev) => ({ ...prev, [localId]: value }))
+              }
+              onApplyCardBatch={(chosenId) => {
+                if (!chosenId) return;
+                if (chosenId === '__boleto__') {
+                  setSuggestedItems((prev) =>
+                    prev.map((item) =>
+                      !item.saved && item.type === 'expense'
+                        ? { ...item, cardId: '', cardName: '', isBoleto: true }
+                        : item
+                    )
+                  );
+                  return;
+                }
+                if (chosenId === '__none__') {
+                  setSuggestedItems((prev) =>
+                    prev.map((item) =>
+                      !item.saved && item.type === 'expense'
+                        ? { ...item, cardId: '', cardName: '', isBoleto: false }
+                        : item
+                    )
+                  );
+                  return;
+                }
+                const chosen = cards.find((c) => c.id === chosenId);
+                setSuggestedItems((prev) =>
+                  prev.map((item) =>
+                    !item.saved && item.type === 'expense'
+                      ? {
+                          ...item,
+                          cardId: chosen?.id || '',
+                          cardName: chosen?.name || '',
+                          isBoleto: false,
+                        }
+                      : item
+                  )
+                );
+              }}
+              onSaveSelected={handleSaveSelectedSuggestions}
+              onClose={() => setSuggestedItems([])}
+              onNavigateTab={onNavigateTab}
+            />
 
             {sending && (
               <div className="flex items-start gap-3">

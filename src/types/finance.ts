@@ -30,6 +30,7 @@ export interface Category {
   type: TransactionType;
   color: string;
   isDefault: boolean;
+  monthlyLimitCents?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -58,6 +59,58 @@ export interface Transaction {
   categoryName: string;
   date: string; // YYYY-MM-DD
   notes?: string;
+  cardId?: string;
+  cardName?: string;
+  installmentGroupId?: string;
+  installmentNumber?: number;
+  installmentTotal?: number;
+  isInvoicePayment?: boolean;
+  invoiceMonthKey?: string; // YYYY-MM
+  isBoleto?: boolean;
+  boletoPaid?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RecurringTransaction {
+  id: string;
+  uid: string;
+  description: string;
+  amountCents: number;
+  type: TransactionType;
+  categoryId: string;
+  categoryName: string;
+  cardId?: string;
+  cardName?: string;
+  isBoleto?: boolean;
+  dayOfMonth: number; // 1..31
+  active: boolean;
+  lastGeneratedMonth: string; // '' or 'YYYY-MM'
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FinancialGoal {
+  id: string;
+  uid: string;
+  title: string;
+  targetCents: number;
+  currentCents: number;
+  deadline: string; // '' or YYYY-MM-DD
+  color: string;
+  status: 'active' | 'completed';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CategoryRule {
+  id: string;
+  uid: string;
+  pattern: string;
+  type: TransactionType;
+  categoryId: string;
+  categoryName: string;
   cardId?: string;
   cardName?: string;
   createdAt?: unknown;
@@ -102,6 +155,16 @@ export interface SuggestedTransaction {
   notes: string;
   cardId?: string;
   cardName?: string;
+  isBoleto?: boolean;
+}
+
+export interface SuggestedCard {
+  name: string;
+  lastDigits: string;
+  brand: string;
+  limitCents: number;
+  closingDay: number;
+  dueDay: number;
 }
 
 export interface FamilyGroup {
@@ -175,6 +238,39 @@ export interface MonthlyPoint {
   accumulatedBalanceCents: number;
 }
 
+export interface CategoryBudgetProgress {
+  categoryId: string;
+  categoryName: string;
+  color: string;
+  limitCents: number;
+  spentCents: number;
+  remainingCents: number;
+  percentage: number;
+  status: 'within' | 'warning' | 'exceeded';
+}
+
+export interface MonthForecast {
+  realizedIncomeCents: number;
+  realizedExpenseCents: number;
+  pendingRecurringIncomeCents: number;
+  pendingRecurringExpenseCents: number;
+  projectedIncomeCents: number;
+  projectedExpenseCents: number;
+  projectedResultCents: number;
+  projectedEndBalanceCents: number;
+  futureCardInstallments3MonthsCents: number;
+}
+
+export interface FinancialAlert {
+  id: string;
+  severity: 'critical' | 'warning' | 'info';
+  title: string;
+  detail: string;
+  actionLabel?: string;
+  actionTab?: AppTab;
+  actionSection?: 'recurring' | 'goals' | 'rules';
+}
+
 export interface DashboardAnalytics {
   currentBalanceCents: number;
   monthIncomeCents: number;
@@ -237,6 +333,45 @@ export interface FinancialContextForAI {
     categoria: string;
     valor: string;
     data: string;
+  }>;
+  orcamentosMesSelecionado?: Array<{
+    categoria: string;
+    limiteMensal: string;
+    gastoNoMes: string;
+    utilizadoPct: string;
+    situacao: string;
+  }>;
+  recorrenciasAtivas?: {
+    receitasFixasMensais: string;
+    despesasFixasMensais: string;
+    pendentesNoMesAtual: number;
+    itens: Array<{
+      descricao: string;
+      tipo: string;
+      valor: string;
+      diaVencimento: number;
+      categoria: string;
+    }>;
+  };
+  previsaoFechamentoMes?: {
+    receitaProjetada: string;
+    despesaProjetada: string;
+    resultadoProjetado: string;
+    saldoProjetadoFimMes: string;
+    parcelasCartaoProximos3Meses: string;
+  };
+  metasFinanceiras?: Array<{
+    titulo: string;
+    acumulado: string;
+    objetivo: string;
+    progressoPct: string;
+    prazo: string;
+    situacao: string;
+  }>;
+  alertasAtivos?: Array<{
+    severidade: string;
+    titulo: string;
+    detalhe: string;
   }>;
 }
 

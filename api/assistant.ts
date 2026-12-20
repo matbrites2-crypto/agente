@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0764197298';
 const GOOGLE_CERTS_URL =
@@ -146,32 +146,102 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
+const MODEL_CANDIDATES: ReadonlyArray<{
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  timeoutMs: number;
+  maxAttempts: number;
+}> = [
+  {
+    model: 'gemini-3.5-flash-lite',
+    thinkingLevel: ThinkingLevel.MINIMAL,
+    timeoutMs: 22_000,
+    maxAttempts: 2,
+  },
+  {
+    model: 'gemini-4-hydrogen',
+    thinkingLevel: ThinkingLevel.LOW,
+    timeoutMs: 16_000,
+    maxAttempts: 1,
+  },
+];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableModelError(err: unknown): { retrySameModel: boolean; tryNextModel: boolean } {
+  const errName = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const msgLower = msg.toLowerCase();
+
+  const isTimeout =
+    errName === 'TimeoutError' ||
+    errName === 'AbortError' ||
+    msgLower.includes('timed out') ||
+    msgLower.includes('aborted');
+
+  const isTransientService =
+    msg.includes('503') ||
+    msg.includes('500') ||
+    msgLower.includes('unavailable') ||
+    msgLower.includes('high demand') ||
+    msgLower.includes('overloaded') ||
+    msgLower.includes('internal error');
+
+  const isQuota = msg.includes('429') || msgLower.includes('resource_exhausted');
+
+  const isMissingModel =
+    msg.includes('404') ||
+    msgLower.includes('not found') ||
+    msgLower.includes('not supported for generatecontent');
+
+  return {
+    retrySameModel: isTransientService,
+    tryNextModel: isTransientService || isTimeout || isQuota || isMissingModel,
+  };
+}
 
 async function generateContentWithFallback(
   ai: GoogleGenAI,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
 ) {
   let lastError: unknown;
-  for (const model of MODEL_CANDIDATES) {
-    try {
-      return await ai.models.generateContent({
-        model,
-        ...params,
-      });
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isModelNotFound =
-        msg.includes('404') ||
-        msg.toLowerCase().includes('not found') ||
-        msg.toLowerCase().includes('not supported for generatecontent');
-      if (!isModelNotFound) {
-        throw err;
+
+  for (const candidate of MODEL_CANDIDATES) {
+    for (let attempt = 1; attempt <= candidate.maxAttempts; attempt++) {
+      const attemptStartedAt = Date.now();
+      try {
+        return await ai.models.generateContent({
+          model: candidate.model,
+          ...params,
+          config: {
+            ...params.config,
+            thinkingConfig: { thinkingLevel: candidate.thinkingLevel },
+            abortSignal: AbortSignal.timeout(candidate.timeoutMs),
+          },
+        });
+      } catch (err) {
+        lastError = err;
+        const elapsedMs = Date.now() - attemptStartedAt;
+        const { retrySameModel, tryNextModel } = isRetryableModelError(err);
+
+        // Only retry the same model when it failed quickly (e.g. instant 503 spike),
+        // so slow requests do not risk exceeding serverless function time limits.
+        if (attempt < candidate.maxAttempts && retrySameModel && elapsedMs < 6_000) {
+          const backoffMs = 450 * attempt + Math.floor(Math.random() * 200);
+          await sleep(backoffMs);
+          continue;
+        }
+
+        if (!tryNextModel) {
+          throw err;
+        }
+        break;
       }
-      console.warn(`Model ${model} unavailable on this endpoint, trying next fallback.`);
     }
   }
+
   throw lastError;
 }
 
@@ -185,6 +255,13 @@ const MAX_REQUESTS_PER_WINDOW = 25;
 
 function checkRateLimit(uid: string): { allowed: boolean; retryAfterSec?: number } {
   const now = Date.now();
+  if (rateLimiter.size > 500) {
+    for (const [key, entry] of rateLimiter.entries()) {
+      if (now > entry.resetAt) {
+        rateLimiter.delete(key);
+      }
+    }
+  }
   const bucket = rateLimiter.get(uid);
   if (!bucket || now > bucket.resetAt) {
     rateLimiter.set(uid, { count: 1, resetAt: now + RATE_WINDOW_MS });
@@ -239,6 +316,16 @@ export interface SanitizedSuggestedTransaction {
   notes: string;
   cardId?: string;
   cardName?: string;
+  isBoleto?: boolean;
+}
+
+export interface SanitizedSuggestedCard {
+  name: string;
+  lastDigits: string;
+  brand: string;
+  limitCents: number;
+  closingDay: number;
+  dueDay: number;
 }
 
 export interface AssistantHttpRequest {
@@ -277,7 +364,7 @@ function sanitizeSuggestedTransactions(
 
   const sanitized: SanitizedSuggestedTransaction[] = [];
 
-  for (const item of rawList.slice(0, 40)) {
+  for (const item of rawList.slice(0, 60)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
 
@@ -289,7 +376,8 @@ function sanitizeSuggestedTransactions(
     const amountCents = Math.min(100_000_000_000, Math.round(rawAmount));
     if (amountCents <= 0) continue;
 
-    const txType: 'income' | 'expense' = obj.type === 'income' ? 'income' : 'expense';
+    const rawType = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+    const txType: 'income' | 'expense' = rawType === 'income' ? 'income' : 'expense';
     const rawDate = typeof obj.date === 'string' ? obj.date.trim() : '';
     const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayISO;
 
@@ -311,6 +399,7 @@ function sanitizeSuggestedTransactions(
 
     const rawCardId = typeof obj.cardId === 'string' ? obj.cardId.trim() : '';
     const matchedCard = txType === 'expense' && rawCardId ? cardById.get(rawCardId) : undefined;
+    const isBoleto = txType === 'expense' && !matchedCard && Boolean(obj.isBoleto);
 
     sanitized.push({
       description: rawDesc.slice(0, 120),
@@ -322,10 +411,146 @@ function sanitizeSuggestedTransactions(
       notes,
       cardId: matchedCard?.id || '',
       cardName: matchedCard?.name || '',
+      isBoleto,
     });
   }
 
   return sanitized;
+}
+
+const VALID_CARD_BRANDS = ['Mastercard', 'Visa', 'Elo', 'Amex', 'Hipercard', 'Outro'] as const;
+
+function sanitizeSuggestedCard(raw: unknown): SanitizedSuggestedCard | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  const rawName = typeof obj.name === 'string' ? obj.name.trim().slice(0, 50) : '';
+  const digitsRaw =
+    typeof obj.lastDigits === 'string' || typeof obj.lastDigits === 'number'
+      ? String(obj.lastDigits).replace(/\D/g, '')
+      : '';
+  const lastDigits = digitsRaw.length >= 4 ? digitsRaw.slice(-4) : '';
+
+  const rawBrand = typeof obj.brand === 'string' ? obj.brand.trim().toLowerCase() : '';
+  let brand =
+    VALID_CARD_BRANDS.find((b) => b.toLowerCase() === rawBrand) || '';
+  if (!brand) {
+    if (rawBrand.includes('american') || rawBrand.includes('amex')) brand = 'Amex';
+    else if (rawBrand.includes('master')) brand = 'Mastercard';
+    else if (rawBrand.includes('visa')) brand = 'Visa';
+    else if (rawBrand.includes('elo')) brand = 'Elo';
+    else if (rawBrand.includes('hiper')) brand = 'Hipercard';
+    else brand = 'Mastercard';
+  }
+
+  const rawLimit = Number(obj.limitCents);
+  const limitCents =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(100_000_000_000, Math.round(rawLimit))
+      : 0;
+
+  const rawClosing = Number(obj.closingDay);
+  const closingDay =
+    Number.isInteger(rawClosing) && rawClosing >= 1 && rawClosing <= 31 ? rawClosing : 0;
+
+  const rawDue = Number(obj.dueDay);
+  const dueDay = Number.isInteger(rawDue) && rawDue >= 1 && rawDue <= 31 ? rawDue : 0;
+
+  if (!rawName && !lastDigits && limitCents === 0 && closingDay === 0 && dueDay === 0) {
+    return null;
+  }
+
+  return {
+    name: rawName || (lastDigits ? `Cartão final ${lastDigits}` : 'Novo cartão'),
+    lastDigits,
+    brand,
+    limitCents,
+    closingDay,
+    dueDay,
+  };
+}
+
+function extractBalancedObjectAt(text: string, openBraceIndex: number): string | null {
+  if (openBraceIndex < 0 || text[openBraceIndex] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openBraceIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else {
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          return text.slice(openBraceIndex, i + 1);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function salvageTruncatedInvoiceJson(raw: string): {
+  reply?: string;
+  suggestedTransactions?: unknown[];
+  suggestedCard?: unknown;
+} | null {
+  if (!raw.includes('"suggestedTransactions"') && !raw.includes('"suggestedCard"')) {
+    return null;
+  }
+
+  let reply: string | undefined;
+  const replyMatch = raw.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  if (replyMatch) {
+    try {
+      reply = JSON.parse(`"${replyMatch[1]}"`);
+    } catch {
+      reply = replyMatch[1];
+    }
+  }
+
+  let suggestedCard: unknown;
+  const cardKeyMatch = /"suggestedCard"\s*:\s*\{/.exec(raw);
+  if (cardKeyMatch) {
+    const braceStart = raw.indexOf('{', cardKeyMatch.index);
+    const cardJson = extractBalancedObjectAt(raw, braceStart);
+    if (cardJson) {
+      try {
+        suggestedCard = JSON.parse(cardJson);
+      } catch {
+        // ignore malformed card slice
+      }
+    }
+  }
+
+  const suggestedTransactions: unknown[] = [];
+  const txKeyMatch = /"suggestedTransactions"\s*:\s*\[/.exec(raw);
+  if (txKeyMatch) {
+    let cursor = raw.indexOf('[', txKeyMatch.index) + 1;
+    while (cursor < raw.length && suggestedTransactions.length < 60) {
+      const nextObjStart = raw.indexOf('{', cursor);
+      if (nextObjStart < 0) break;
+      const objSlice = extractBalancedObjectAt(raw, nextObjStart);
+      if (!objSlice) break;
+      try {
+        suggestedTransactions.push(JSON.parse(objSlice));
+      } catch {
+        // skip malformed object
+      }
+      cursor = nextObjStart + objSlice.length;
+    }
+  }
+
+  if (!reply && !suggestedCard && suggestedTransactions.length === 0) {
+    return null;
+  }
+
+  return { reply, suggestedTransactions, suggestedCard };
 }
 
 export async function handleAssistantRequest(
@@ -421,9 +646,9 @@ export async function handleAssistantRequest(
       });
     }
 
-    if (rawAttachments.length > 3) {
+    if (rawAttachments.length > 10) {
       return res.status(400).json({
-        error: 'Envie no máximo 3 arquivos por mensagem.',
+        error: 'Envie no máximo 10 arquivos por mensagem.',
       });
     }
 
@@ -548,8 +773,10 @@ Moeda obrigatória: Real brasileiro no formato R$ 1.250,00. Datas no formato DD/
 REGRAS ESTRITAS DE SEGURANÇA E CONFIABILIDADE:
 1. Baseie-se EXCLUSIVAMENTE nos dados reais do contexto financeiro e nos arquivos anexados pelo usuário nesta solicitação.
 2. Nunca invente valores, transações, categorias ou datas que não estejam nos dados ou anexos.
-3. Você NÃO executa transferências bancárias ou pagamentos. Ao extrair lançamentos de PDFs, fotos de notas fiscais, comprovantes ou planilhas, você os prepara em "suggestedTransactions" para que o usuário revise e confirme o cadastro no sistema.
-4. Quando houver arquivos anexados, identifique receitas (type: "income") e despesas (type: "expense"), converta os valores para centavos inteiros positivos (amountCents, ex.: R$ 45,90 = 4590), use a data real do documento no formato YYYY-MM-DD (ou "${getTodaySaoPauloISO()}" se não houver data visível) e escolha o melhor categoryId e categoryName entre as categorias cadastradas do usuário.`;
+3. Você NÃO executa transferências bancárias ou pagamentos. Quando o usuário enviar arquivos (PDFs, fotos de notas fiscais, comprovantes ou planilhas) OU pedir explicitamente para registrar/lançar uma receita ou despesa em texto, preencha o array "suggestedTransactions" para que o usuário revise e confirme no painel visual do sistema. Em perguntas apenas consultivas/analíticas, deixe "suggestedTransactions" como [].
+4. Para cada item em "suggestedTransactions", informe "description", "amountCents" (centavos inteiros positivos, ex.: R$ 45,90 = 4590), "type" ("income" ou "expense"), "date" no formato YYYY-MM-DD (ou "${getTodaySaoPauloISO()}" se não houver data visível) e escolha o melhor "categoryId" e "categoryName" entre as categorias cadastradas do usuário.
+5. Quando o arquivo anexado for uma fatura ou extrato de cartão de crédito/débito, preencha também o objeto "suggestedCard" com os metadados reais encontrados no documento ("name", "lastDigits" com os 4 últimos dígitos se visíveis, "brand" entre Mastercard/Visa/Elo/Amex/Hipercard/Outro, "limitCents" em centavos ou 0, "closingDay" 1-31 ou 0, "dueDay" 1-31 ou 0). Se for um boleto bancário, guia de pagamento (IPTU, IPVA, DARF, DAS), linha digitável/código de barras ou conta de consumo sem cartão (energia, água, condomínio, internet), deixe "suggestedCard.name" como "", "cardId" como "" e defina "isBoleto": true no item correspondente em "suggestedTransactions".
+6. NUNCA escreva blocos JSON ou código (\`\`\`json ... \`\`\`) dentro do campo "reply". O campo "reply" deve conter apenas texto claro e amigável em português.`;
 
     const textPrompt = `${
       isFamilyMode
@@ -575,6 +802,54 @@ ${effectiveQuestion}`;
 
     const ai = getGeminiClient();
 
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        reply: {
+          type: Type.STRING,
+          description:
+            'Resposta clara em português brasileiro ao usuário (sem blocos JSON ou markdown de código).',
+        },
+        suggestedTransactions: {
+          type: Type.ARRAY,
+          description:
+            'Lista de receitas ou despesas extraídas dos arquivos ou solicitadas para lançamento pelo usuário. Vazia ([]) para perguntas puramente analíticas.',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              description: { type: Type.STRING },
+              amountCents: { type: Type.INTEGER },
+              type: { type: Type.STRING, enum: ['income', 'expense'] },
+              categoryId: { type: Type.STRING },
+              categoryName: { type: Type.STRING },
+              date: { type: Type.STRING },
+              notes: { type: Type.STRING },
+              cardId: { type: Type.STRING },
+              isBoleto: { type: Type.BOOLEAN },
+            },
+          },
+        },
+        suggestedCard: {
+          type: Type.OBJECT,
+          description:
+            'Dados do cartão identificados na fatura anexada (preencha name vazio "" se não for fatura de cartão).',
+          properties: {
+            name: { type: Type.STRING },
+            lastDigits: { type: Type.STRING },
+            brand: {
+              type: Type.STRING,
+              enum: ['Mastercard', 'Visa', 'Elo', 'Amex', 'Hipercard', 'Outro'],
+            },
+            limitCents: { type: Type.INTEGER },
+            closingDay: { type: Type.INTEGER },
+            dueDay: { type: Type.INTEGER },
+          },
+        },
+      },
+      required: ['reply', 'suggestedTransactions'],
+    };
+
+    let response;
     if (hasAttachments) {
       const parts: Array<
         { inlineData: { mimeType: string; data: string } } | { text: string }
@@ -596,79 +871,99 @@ ${effectiveQuestion}`;
       }
       parts.push({ text: textPrompt });
 
-      const response = await generateContentWithFallback(ai, {
+      response = await generateContentWithFallback(ai, {
         contents: { parts },
         config: {
           systemInstruction,
+          maxOutputTokens: 8192,
           responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: {
-                type: Type.STRING,
-                description:
-                  'Explicação clara em português brasileiro sobre o que foi encontrado nos arquivos anexados e orientações úteis.',
-              },
-              suggestedTransactions: {
-                type: Type.ARRAY,
-                description:
-                  'Lista de receitas ou despesas extraídas dos arquivos para revisão e confirmação do usuário.',
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    description: { type: Type.STRING },
-                    amountCents: { type: Type.INTEGER },
-                    type: { type: Type.STRING, enum: ['income', 'expense'] },
-                    categoryId: { type: Type.STRING },
-                    categoryName: { type: Type.STRING },
-                    date: { type: Type.STRING },
-                    notes: { type: Type.STRING },
-                    cardId: { type: Type.STRING },
-                  },
-                },
-              },
-            },
-          },
+          responseSchema,
         },
       });
-
-      const rawJson = (response.text ?? '{}').trim();
-      let parsed: { reply?: string; suggestedTransactions?: unknown[] } = {};
-      try {
-        parsed = JSON.parse(rawJson);
-      } catch {
-        parsed = { reply: rawJson };
-      }
-
-      const reply =
-        typeof parsed.reply === 'string' && parsed.reply.trim()
-          ? parsed.reply.trim()
-          : 'Arquivos analisados. Confira abaixo os lançamentos identificados para revisão.';
-
-      const suggestedTransactions = sanitizeSuggestedTransactions(
-        parsed.suggestedTransactions,
-        userCategories,
-        userCards
-      );
-
-      return res.status(200).json({ reply, suggestedTransactions });
+    } else {
+      response = await generateContentWithFallback(ai, {
+        contents: textPrompt,
+        config: {
+          systemInstruction,
+          maxOutputTokens: 4096,
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
     }
 
-    const response = await generateContentWithFallback(ai, {
-      contents: textPrompt,
-      config: {
-        systemInstruction,
-      },
-    });
+    const rawText = (response.text ?? '').trim();
+    const cleanedJsonCandidate = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
 
-    const reply = response.text?.trim();
+    let parsed: {
+      reply?: string;
+      suggestedTransactions?: unknown[];
+      suggestedCard?: unknown;
+    } = {};
+    try {
+      parsed = JSON.parse(cleanedJsonCandidate);
+    } catch {
+      const firstBrace = cleanedJsonCandidate.indexOf('{');
+      const lastBrace = cleanedJsonCandidate.lastIndexOf('}');
+      let parsedFromSlice = false;
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try {
+          parsed = JSON.parse(cleanedJsonCandidate.slice(firstBrace, lastBrace + 1));
+          parsedFromSlice = true;
+        } catch {
+          parsedFromSlice = false;
+        }
+      }
+      if (!parsedFromSlice) {
+        const salvaged = salvageTruncatedInvoiceJson(cleanedJsonCandidate);
+        parsed = salvaged || { reply: rawText };
+      }
+    }
+
+    let replyText = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
+    let rawSuggestions: unknown[] = Array.isArray(parsed.suggestedTransactions)
+      ? parsed.suggestedTransactions
+      : [];
+
+    // Fallback: if reply itself still contains an embedded ```json { "suggestedTransactions": [...] } ``` block, extract it cleanly
+    const embeddedJsonMatch = replyText.match(/```(?:json)?\s*(\{[\s\S]*?"suggestedTransactions"[\s\S]*?\})\s*```/i);
+    if (embeddedJsonMatch) {
+      try {
+        const embedded = JSON.parse(embeddedJsonMatch[1]) as { suggestedTransactions?: unknown[] };
+        if (rawSuggestions.length === 0 && Array.isArray(embedded.suggestedTransactions)) {
+          rawSuggestions = embedded.suggestedTransactions;
+        }
+        replyText = replyText.replace(embeddedJsonMatch[0], '').trim();
+      } catch {
+        // keep replyText as-is if embedded block is malformed
+      }
+    }
+
+    const suggestedTransactions = sanitizeSuggestedTransactions(
+      rawSuggestions,
+      userCategories,
+      userCards
+    );
+    const suggestedCard = sanitizeSuggestedCard(parsed.suggestedCard);
+
+    const reply =
+      replyText ||
+      (suggestedTransactions.length > 0 || suggestedCard
+        ? 'Identifiquei os dados da fatura abaixo. Confira e confirme o cadastro no sistema.'
+        : hasAttachments
+        ? 'Arquivos analisados. Confira abaixo os lançamentos identificados para revisão.'
+        : '');
+
     if (!reply) {
       return res.status(502).json({
         error: 'Não foi possível gerar uma resposta no momento. Tente reformular sua pergunta.',
       });
     }
 
-    return res.status(200).json({ reply, suggestedTransactions: [] });
+    return res.status(200).json({ reply, suggestedTransactions, suggestedCard });
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : 'Erro interno no servidor';
     const safeMessage = rawMessage.replace(/AIza[0-9A-Za-z_-]+/g, '[API_KEY]').slice(0, 240);
@@ -676,12 +971,23 @@ ${effectiveQuestion}`;
 
     if (
       rawMessage.includes('SERVICE_DISABLED') ||
+      rawMessage.includes('API_KEY_SERVICE_BLOCKED') ||
       rawMessage.includes('Generative Language API has not been used') ||
-      rawMessage.includes('generativelanguage.googleapis.com')
+      rawMessage.includes('has not been used in project')
     ) {
       return res.status(403).json({
         error:
-          'A API Generative Language não está ativada neste projeto Google Cloud ou esta chave está bloqueada. Crie a chave diretamente em aistudio.google.com/apikey.',
+          'A API Generative Language não está ativada no projeto da chave configurada ou a chave bloqueia o uso da API Gemini.',
+      });
+    }
+
+    if (
+      rawMessage.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+      rawMessage.includes('Requests from referer')
+    ) {
+      return res.status(403).json({
+        error:
+          'A chave configurada possui restrição por domínio/navegador e não pode ser usada pelo servidor. Use uma chave sem restrição de HTTP referer.',
       });
     }
 
@@ -692,13 +998,29 @@ ${effectiveQuestion}`;
     ) {
       return res.status(403).json({
         error:
-          'A chave GEMINI_API_KEY configurada na Vercel foi recusada ou está inválida. Gere uma nova chave em aistudio.google.com/apikey e atualize na Vercel.',
+          'A chave GEMINI_API_KEY foi recusada ou não tem permissão para acessar o modelo.',
       });
     }
 
     if (rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')) {
       return res.status(429).json({
         error: 'Cota temporária da IA excedida. Tente novamente em alguns instantes.',
+      });
+    }
+
+    if (
+      (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) ||
+      rawMessage.toLowerCase().includes('timed out') ||
+      rawMessage.toLowerCase().includes('aborted')
+    ) {
+      return res.status(504).json({
+        error: 'A IA demorou mais que o esperado para responder. Tente novamente em instantes.',
+      });
+    }
+
+    if (rawMessage.includes('503') || rawMessage.includes('UNAVAILABLE')) {
+      return res.status(503).json({
+        error: 'Os servidores da IA estão com alta demanda no momento. Tente novamente em instantes.',
       });
     }
 

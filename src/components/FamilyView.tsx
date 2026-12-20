@@ -13,7 +13,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { formatCurrencyBRL } from '../lib/formatters';
+import { formatCurrencyBRL, formatUserErrorMessage } from '../lib/formatters';
 import {
   clearBrokenFamilyReference,
   createFamilyGroup,
@@ -98,7 +98,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao criar grupo familiar.',
+        text: formatUserErrorMessage(err, 'Erro ao criar grupo familiar.'),
       });
     } finally {
       setBusy(false);
@@ -123,7 +123,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Não foi possível entrar no grupo.',
+        text: formatUserErrorMessage(err, 'Não foi possível entrar no grupo.'),
       });
     } finally {
       setBusy(false);
@@ -157,7 +157,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao gerar novo código.',
+        text: formatUserErrorMessage(err, 'Erro ao gerar novo código.'),
       });
     } finally {
       setBusy(false);
@@ -173,7 +173,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao alterar compartilhamento.',
+        text: formatUserErrorMessage(err, 'Erro ao alterar compartilhamento.'),
       });
     } finally {
       setBusy(false);
@@ -190,7 +190,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao sair do grupo.',
+        text: formatUserErrorMessage(err, 'Erro ao sair do grupo.'),
       });
     } finally {
       setBusy(false);
@@ -207,7 +207,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Erro ao encerrar o grupo familiar.',
+        text: formatUserErrorMessage(err, 'Erro ao encerrar o grupo familiar.'),
       });
     } finally {
       setBusy(false);
@@ -224,7 +224,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Não foi possível remover o membro.',
+        text: formatUserErrorMessage(err, 'Não foi possível remover o membro.'),
       });
     } finally {
       setBusy(false);
@@ -239,7 +239,7 @@ export function FamilyView({
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Não foi possível desvincular o grupo.',
+        text: formatUserErrorMessage(err, 'Não foi possível desvincular o grupo.'),
       });
     } finally {
       setBusy(false);

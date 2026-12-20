@@ -11,6 +11,17 @@ export interface ReportSummaryInput {
   accumulatedBalanceCents: number;
 }
 
+function sanitizeExportFileSlug(label: string): string {
+  return (
+    label
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'periodo'
+  );
+}
+
 export function exportReportToPDF(
   transactions: Transaction[],
   categoryBreakdown: CategorySummaryItem[],
@@ -72,11 +83,17 @@ export function exportReportToPDF(
 
   const afterCatsY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? afterSummaryY + 16;
 
+  let historyHeadingY = afterCatsY + 10;
+  if (historyHeadingY > 260) {
+    doc.addPage();
+    historyHeadingY = 20;
+  }
+
   doc.setFontSize(11);
-  doc.text('Histórico de Movimentações', 14, afterCatsY + 10);
+  doc.text('Histórico de Movimentações', 14, historyHeadingY);
 
   autoTable(doc, {
-    startY: afterCatsY + 13,
+    startY: historyHeadingY + 3,
     head: [['Data', 'Tipo', 'Descrição', 'Categoria', 'Valor']],
     body:
       transactions.length > 0
@@ -92,7 +109,7 @@ export function exportReportToPDF(
     headStyles: { fillColor: [15, 23, 42], textColor: 255 },
   });
 
-  const safeFile = periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const safeFile = sanitizeExportFileSlug(periodLabel);
   doc.save(`nexo-finance-relatorio-${safeFile}.pdf`);
 }
 
@@ -153,6 +170,6 @@ export function exportReportToExcel(
   const evoSheet = XLSX.utils.json_to_sheet(evoRows);
   XLSX.utils.book_append_sheet(wb, evoSheet, 'Evolução Mensal');
 
-  const safeFile = periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const safeFile = sanitizeExportFileSlug(periodLabel);
   XLSX.writeFile(wb, `nexo-finance-relatorio-${safeFile}.xlsx`);
 }

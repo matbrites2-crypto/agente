@@ -3,7 +3,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { Plus } from 'lucide-react';
 import { AuthScreen, EmailVerificationGate } from './components/AuthScreen';
 import { CardsView } from './components/CardsView';
-import { CategoriesView } from './components/CategoriesView';
+import { CategoriesSubView, CategoriesView } from './components/CategoriesView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FamilyView } from './components/FamilyView';
@@ -22,6 +22,9 @@ import {
   ensureUserProfileAndDefaultCategories,
   subscribeCards,
   subscribeCategories,
+  subscribeCategoryRules,
+  subscribeGoals,
+  subscribeRecurringTransactions,
   subscribeTransactions,
   subscribeUserProfile,
 } from './services/firestoreService';
@@ -34,10 +37,13 @@ import {
 import {
   AppTab,
   Category,
+  CategoryRule,
   CreditCard,
   FamilyGroup,
   FamilyMember,
   FamilyMemberSummary,
+  FinancialGoal,
+  RecurringTransaction,
   Transaction,
   TransactionType,
   UserProfile,
@@ -46,7 +52,7 @@ import {
 const TAB_TITLES: Record<AppTab, string> = {
   dashboard: 'Dashboard',
   transactions: 'Movimentações',
-  cards: 'Cartões',
+  cards: 'Faturas',
   categories: 'Categorias',
   reports: 'Relatórios',
   assistant: 'Assistente IA',
@@ -65,6 +71,11 @@ function AuthenticatedApp({ user }: { user: User }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [cards, setCards] = useState<CreditCard[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [recurringTransactions, setRecurringTransactions] = useState<RecurringTransaction[]>([]);
+  const [goals, setGoals] = useState<FinancialGoal[]>([]);
+  const [categoryRules, setCategoryRules] = useState<CategoryRule[]>([]);
+  const [transactionsSubView, setTransactionsSubView] = useState<'ledger' | 'recurring'>('ledger');
+  const [categoriesSubView, setCategoriesSubView] = useState<CategoriesSubView>('categories');
   const [dataLoading, setDataLoading] = useState(true);
 
   const [family, setFamily] = useState<FamilyGroup | null>(null);
@@ -86,6 +97,9 @@ function AuthenticatedApp({ user }: { user: User }) {
     let unsubProfile: (() => void) | undefined;
     let unsubCategories: (() => void) | undefined;
     let unsubCards: (() => void) | undefined;
+    let unsubRecurring: (() => void) | undefined;
+    let unsubGoals: (() => void) | undefined;
+    let unsubRules: (() => void) | undefined;
     let unsubTransactions: (() => void) | undefined;
 
     ensureUserProfileAndDefaultCategories(user)
@@ -94,6 +108,9 @@ function AuthenticatedApp({ user }: { user: User }) {
         unsubProfile = subscribeUserProfile(user.uid, setProfile);
         unsubCategories = subscribeCategories(user.uid, setCategories);
         unsubCards = subscribeCards(user.uid, setCards);
+        unsubRecurring = subscribeRecurringTransactions(user.uid, setRecurringTransactions);
+        unsubGoals = subscribeGoals(user.uid, setGoals);
+        unsubRules = subscribeCategoryRules(user.uid, setCategoryRules);
         unsubTransactions = subscribeTransactions(user.uid, (items) => {
           setTransactions(items);
           setDataLoading(false);
@@ -109,6 +126,9 @@ function AuthenticatedApp({ user }: { user: User }) {
       unsubProfile?.();
       unsubCategories?.();
       unsubCards?.();
+      unsubRecurring?.();
+      unsubGoals?.();
+      unsubRules?.();
       unsubTransactions?.();
     };
   }, [user]);
@@ -198,7 +218,7 @@ function AuthenticatedApp({ user }: { user: User }) {
   const openEditTransaction = (tx: Transaction) => {
     setEditingTx(tx);
     setModalDefaultType(tx.type);
-    setModalDefaultCardId(tx.cardId || '');
+    setModalDefaultCardId(tx.cardId || (tx.isBoleto ? '__boleto__' : ''));
     setModalOpen(true);
   };
 
@@ -206,7 +226,11 @@ function AuthenticatedApp({ user }: { user: User }) {
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col lg:flex-row">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          if (tab === 'transactions') setTransactionsSubView('ledger');
+          if (tab === 'categories') setCategoriesSubView('categories');
+          setActiveTab(tab);
+        }}
         userName={userName}
         userEmail={user.email || ''}
         onSignOut={() => signOut(auth)}
@@ -243,8 +267,12 @@ function AuthenticatedApp({ user }: { user: User }) {
         <main className="flex-1 p-4 sm:p-8 max-w-[1400px] w-full mx-auto">
           {activeTab === 'dashboard' && (
             <DashboardView
+              uid={user.uid}
               transactions={transactions}
               categories={categories}
+              cards={cards}
+              goals={goals}
+              recurringTransactions={recurringTransactions}
               loading={dataLoading}
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
@@ -252,26 +280,44 @@ function AuthenticatedApp({ user }: { user: User }) {
               onChangeYear={setSelectedYear}
               onOpenNewTransaction={openNewTransaction}
               onNavigateTab={setActiveTab}
+              onOpenRecurring={() => {
+                setTransactionsSubView('recurring');
+                setActiveTab('transactions');
+              }}
+              onOpenGoals={() => {
+                setCategoriesSubView('goals');
+                setActiveTab('categories');
+              }}
             />
           )}
 
           {activeTab === 'transactions' && (
             <TransactionsView
               uid={user.uid}
+              user={user}
+              profile={profile}
               transactions={transactions}
               categories={categories}
               cards={cards}
+              categoryRules={categoryRules}
+              recurringTransactions={recurringTransactions}
+              requestedSubView={transactionsSubView}
+              onChangeSubView={setTransactionsSubView}
               onOpenNew={openNewTransaction}
               onEditTransaction={openEditTransaction}
+              onNavigateTab={setActiveTab}
             />
           )}
 
           {activeTab === 'cards' && (
             <CardsView
               uid={user.uid}
+              user={user}
+              profile={profile}
               cards={cards}
               transactions={transactions}
               categories={categories}
+              categoryRules={categoryRules}
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
               onChangeMonth={setSelectedMonth}
@@ -286,6 +332,12 @@ function AuthenticatedApp({ user }: { user: User }) {
               uid={user.uid}
               categories={categories}
               transactions={transactions}
+              recurringTransactions={recurringTransactions}
+              goals={goals}
+              categoryRules={categoryRules}
+              cards={cards}
+              requestedSubView={categoriesSubView}
+              onChangeSubView={setCategoriesSubView}
             />
           )}
 
@@ -304,6 +356,9 @@ function AuthenticatedApp({ user }: { user: User }) {
               transactions={transactions}
               categories={categories}
               cards={cards}
+              goals={goals}
+              categoryRules={categoryRules}
+              recurringTransactions={recurringTransactions}
               selectedMonth={selectedMonth}
               selectedYear={selectedYear}
               family={family}

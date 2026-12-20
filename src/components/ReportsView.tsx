@@ -8,9 +8,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, FileSpreadsheet, FileText } from 'lucide-react';
-import { computeDashboardAnalytics } from '../lib/analytics';
+import { Download, FileSpreadsheet, FileText, Receipt } from 'lucide-react';
+import { computeDashboardAnalytics, getBoletoDueStatus } from '../lib/analytics';
 import { exportReportToExcel, exportReportToPDF } from '../lib/exportReports';
+import { isBoletoTransaction } from '../lib/importIntelligence';
 import {
   formatCurrencyBRL,
   formatDateBR,
@@ -36,11 +37,38 @@ function getMonthRangeISO(year: number, month: number): { start: string; end: st
   };
 }
 
+function ReportsTooltipBRL({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: Array<{ name?: string; value?: number }>;
+  label?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="bg-[#0B1120] border border-slate-700 rounded-lg px-3 py-2.5 text-xs space-y-1.5 shadow-xl">
+      {label && <p className="font-medium text-slate-200">{label}</p>}
+      {payload.map((entry, idx) => (
+        <div key={idx} className="flex items-center justify-between gap-4">
+          <span className="text-slate-400">{entry.name}:</span>
+          <span className="font-mono-tabular font-medium text-slate-100">
+            {formatCurrencyBRL(Number(entry.value ?? 0))}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ReportsView({ transactions, categories, userName }: ReportsViewProps) {
   const current = getCurrentMonthYearSaoPaulo();
   const [preset, setPreset] = useState<PeriodPreset>('this_month');
   const [customStart, setCustomStart] = useState(`${current.year}-01-01`);
   const [customEnd, setCustomEnd] = useState(getTodaySaoPauloISO());
+  const isCustomRangeInvalid =
+    preset === 'custom' && Boolean(customStart && customEnd && customStart > customEnd);
 
   const { startDate, endDate, periodLabel } = useMemo(() => {
     if (preset === 'this_month') {
@@ -104,12 +132,14 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
     let incomeCents = 0;
     let expenseCents = 0;
     for (const tx of periodTransactions) {
+      if (tx.isInvoicePayment) continue;
       if (tx.type === 'income') incomeCents += tx.amountCents;
       else expenseCents += tx.amountCents;
     }
 
     let totalAllTimeBalance = 0;
     for (const tx of transactions) {
+      if (tx.isInvoicePayment) continue;
       totalAllTimeBalance += tx.type === 'income' ? tx.amountCents : -tx.amountCents;
     }
 
@@ -121,13 +151,55 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
     };
   }, [periodTransactions, transactions]);
 
+  const invoicesBreakdown = useMemo(() => {
+    const todayISO = getTodaySaoPauloISO();
+    let cardExpensesCents = 0;
+    let cardPaymentsCents = 0;
+    let boletosPaidCents = 0;
+    let boletosOpenCents = 0;
+    let boletosOverdueCents = 0;
+    let boletosOverdueCount = 0;
+
+    for (const tx of periodTransactions) {
+      if (tx.isInvoicePayment) {
+        if (tx.cardId) cardPaymentsCents += tx.amountCents;
+        continue;
+      }
+      if (tx.type !== 'expense') continue;
+      if (tx.cardId) {
+        cardExpensesCents += tx.amountCents;
+      } else if (isBoletoTransaction(tx)) {
+        const st = getBoletoDueStatus(tx, todayISO);
+        if (st === 'paid') {
+          boletosPaidCents += tx.amountCents;
+        } else {
+          boletosOpenCents += tx.amountCents;
+          if (st === 'overdue') {
+            boletosOverdueCents += tx.amountCents;
+            boletosOverdueCount += 1;
+          }
+        }
+      }
+    }
+
+    return {
+      cardExpensesCents,
+      cardPaymentsCents,
+      boletosPaidCents,
+      boletosOpenCents,
+      boletosOverdueCents,
+      boletosOverdueCount,
+      totalBoletosCents: boletosPaidCents + boletosOpenCents,
+    };
+  }, [periodTransactions]);
+
   const categoryBreakdown: CategorySummaryItem[] = useMemo(() => {
     const colorMap = new Map<string, string>();
     for (const c of categories) colorMap.set(c.id, c.color);
 
     const map = new Map<string, { name: string; color: string; totalCents: number; count: number }>();
     for (const tx of periodTransactions) {
-      if (tx.type !== 'expense') continue;
+      if (tx.isInvoicePayment || tx.type !== 'expense') continue;
       const cur = map.get(tx.categoryId) || {
         name: tx.categoryName,
         color: colorMap.get(tx.categoryId) || '#64748B',
@@ -234,9 +306,10 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
         </div>
 
         {preset === 'custom' && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="date"
+              aria-label="Data inicial do relatório"
               value={customStart}
               onChange={(e) => setCustomStart(e.target.value)}
               className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular"
@@ -244,6 +317,7 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
             <span className="text-xs text-slate-500">até</span>
             <input
               type="date"
+              aria-label="Data final do relatório"
               value={customEnd}
               onChange={(e) => setCustomEnd(e.target.value)}
               className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular"
@@ -251,6 +325,12 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
           </div>
         )}
       </div>
+
+      {isCustomRangeInvalid && (
+        <div className="p-3 rounded-lg bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200">
+          A data inicial está posterior à data final. Ajuste o período personalizado para visualizar os lançamentos.
+        </div>
+      )}
 
       {/* 4 Summary Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -283,6 +363,78 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
           </p>
         </div>
       </div>
+
+      {/* Faturas e Boletos in Period */}
+      {(invoicesBreakdown.cardExpensesCents > 0 ||
+        invoicesBreakdown.cardPaymentsCents > 0 ||
+        invoicesBreakdown.totalBoletosCents > 0) && (
+        <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-slate-100 flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-amber-400" />
+              Resumo de Faturas e Boletos ({periodLabel})
+            </h2>
+            <span className="text-xs text-slate-400 font-mono-tabular">
+              Total em faturas/boletos:{' '}
+              {formatCurrencyBRL(
+                invoicesBreakdown.cardExpensesCents + invoicesBreakdown.totalBoletosCents
+              )}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-slate-800/80">
+            <div className="space-y-1">
+              <p className="text-xs text-slate-400">Compras em cartões</p>
+              <p className="font-mono-tabular text-base font-semibold text-slate-100">
+                {formatCurrencyBRL(invoicesBreakdown.cardExpensesCents)}
+              </p>
+              <p className="text-[11px] text-slate-500 font-mono-tabular">
+                Conciliado: {formatCurrencyBRL(invoicesBreakdown.cardPaymentsCents)}
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs text-slate-400">Boletos pagos</p>
+              <p className="font-mono-tabular text-base font-semibold text-emerald-400">
+                {formatCurrencyBRL(invoicesBreakdown.boletosPaidCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">Quitados no período</p>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs text-slate-400">Boletos em aberto</p>
+              <p
+                className={`font-mono-tabular text-base font-semibold ${
+                  invoicesBreakdown.boletosOpenCents > 0 ? 'text-amber-300' : 'text-emerald-400'
+                }`}
+              >
+                {formatCurrencyBRL(invoicesBreakdown.boletosOpenCents)}
+              </p>
+              <p className="text-[11px] text-slate-500">Pendentes de pagamento</p>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs text-slate-400">Boletos vencidos</p>
+              <p
+                className={`font-mono-tabular text-base font-semibold ${
+                  invoicesBreakdown.boletosOverdueCount > 0 ? 'text-red-400' : 'text-slate-300'
+                }`}
+              >
+                {formatCurrencyBRL(invoicesBreakdown.boletosOverdueCents)}
+              </p>
+              <p className="text-[11px] text-slate-500 font-mono-tabular">
+                {invoicesBreakdown.boletosOverdueCount > 0
+                  ? `${invoicesBreakdown.boletosOverdueCount} ${
+                      invoicesBreakdown.boletosOverdueCount === 1
+                        ? 'boleto em atraso'
+                        : 'boletos em atraso'
+                    }`
+                  : 'Nenhum em atraso'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Category Breakdown */}
@@ -321,13 +473,13 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
         </div>
 
         {/* Monthly Comparison Chart & Table */}
-        <div className="lg:col-span-7 bg-[#111827] border border-slate-800/90 rounded-xl p-6 space-y-4">
+        <div className="lg:col-span-7 min-w-0 bg-[#111827] border border-slate-800/90 rounded-xl p-6 space-y-4">
           <h2 className="font-display text-base font-semibold text-slate-100">
             Comparação e Evolução Mensal (6 meses)
           </h2>
 
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-56 w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={200}>
               <BarChart data={monthlyAnalytics.monthlySeries}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.1)" vertical={false} />
                 <XAxis dataKey="label" stroke="#64748B" fontSize={12} tickLine={false} axisLine={false} />
@@ -338,15 +490,7 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
                   axisLine={false}
                   tickFormatter={(v) => `R$ ${Math.round(Number(v) / 100)}`}
                 />
-                <Tooltip
-                  formatter={(value: unknown) => formatCurrencyBRL(Number(value ?? 0))}
-                  contentStyle={{
-                    backgroundColor: '#0B1120',
-                    borderColor: '#334155',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
-                />
+                <Tooltip content={<ReportsTooltipBRL />} />
                 <Bar dataKey="incomeCents" name="Receitas" fill="#16A34A" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="expenseCents" name="Despesas" fill="#EF4444" radius={[4, 4, 0, 0]} />
               </BarChart>
@@ -427,14 +571,43 @@ export function ReportsView({ transactions, categories, userName }: ReportsViewP
                     <td className="py-2.5 px-6 font-mono-tabular text-xs text-slate-400">
                       {formatDateBR(tx.date)}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-200">{tx.description}</td>
+                    <td className="py-2.5 px-4 text-slate-200">
+                      {tx.description}
+                      {tx.isInvoicePayment ? (
+                        <span className="ml-2 text-[11px] text-emerald-400">
+                          · Conciliação (não duplica despesa)
+                        </span>
+                      ) : isBoletoTransaction(tx) ? (
+                        (() => {
+                          const st = getBoletoDueStatus(tx);
+                          const label =
+                            st === 'paid'
+                              ? 'Boleto pago'
+                              : st === 'overdue'
+                              ? 'Boleto vencido'
+                              : 'Boleto em aberto';
+                          const tone =
+                            st === 'paid'
+                              ? 'text-emerald-400'
+                              : st === 'overdue'
+                              ? 'text-red-400'
+                              : 'text-amber-300';
+                          return <span className={`ml-2 text-[11px] ${tone}`}>· {label}</span>;
+                        })()
+                      ) : null}
+                    </td>
                     <td className="py-2.5 px-4 text-xs text-slate-400">{tx.categoryName}</td>
                     <td
                       className={`py-2.5 px-6 font-mono-tabular text-right font-medium ${
-                        tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'
+                        tx.isInvoicePayment
+                          ? 'text-slate-400'
+                          : tx.type === 'income'
+                          ? 'text-emerald-400'
+                          : 'text-red-400'
                       }`}
                     >
-                      {tx.type === 'income' ? '+' : '-'} {formatCurrencyBRL(tx.amountCents)}
+                      {tx.isInvoicePayment ? '' : tx.type === 'income' ? '+ ' : '- '}
+                      {formatCurrencyBRL(tx.amountCents)}
                     </td>
                   </tr>
                 ))

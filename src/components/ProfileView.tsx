@@ -9,6 +9,7 @@ import {
 } from 'firebase/auth';
 import { CheckCircle2, KeyRound, LogOut, Save, Shield, Smartphone } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { formatUserErrorMessage } from '../lib/formatters';
 import { updateUserDisplayName } from '../services/firestoreService';
 import { UserProfile } from '../types/finance';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -58,8 +59,11 @@ export function ProfileView({ user, profile }: ProfileViewProps) {
       await updateProfile(user, { displayName: trimmed });
       await updateUserDisplayName(user.uid, trimmed);
       setNameFeedback({ type: 'success', text: 'Nome atualizado com sucesso.' });
-    } catch {
-      setNameFeedback({ type: 'error', text: 'Não foi possível atualizar seu nome.' });
+    } catch (err) {
+      setNameFeedback({
+        type: 'error',
+        text: formatUserErrorMessage(err, 'Não foi possível atualizar seu nome.'),
+      });
     } finally {
       setSavingName(false);
     }

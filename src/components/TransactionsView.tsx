@@ -1,26 +1,101 @@
-import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { formatCurrencyBRL, formatDateBR } from '../lib/formatters';
-import { deleteTransaction } from '../services/firestoreService';
-import { Category, CreditCard, Transaction, TransactionType } from '../types/finance';
+import React, { useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  CheckCircle2,
+  CreditCard as CreditCardIcon,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Paperclip,
+  Pencil,
+  Plus,
+  Repeat,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { RecurringTransactionsPanel } from './RecurringTransactionsPanel';
+import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
+import {
+  applyCategoryRulesToSuggestions,
+  isBoletoTransaction,
+} from '../lib/importIntelligence';
+import {
+  formatBytes,
+  MAX_ATTACHMENTS,
+  processSelectedFile,
+  splitAttachmentsIntoBatches,
+} from '../lib/fileAttachments';
+import {
+  formatCentsForInput,
+  formatCurrencyBRL,
+  formatDateBR,
+  formatUserErrorMessage,
+  getCurrentMonthYearSaoPaulo,
+  getTodaySaoPauloISO,
+  parseBRLInputToCents,
+} from '../lib/formatters';
+import {
+  assignBoletoToTransactions,
+  assignCardToTransactions,
+  createTransaction,
+  deleteAllUserTransactions,
+  deleteTransaction,
+  deleteTransactionsBatch,
+  incrementAiDailyUsage,
+} from '../services/firestoreService';
+import {
+  AppTab,
+  AssistantAttachment,
+  Category,
+  CategoryRule,
+  CreditCard,
+  RecurringTransaction,
+  SuggestedTransaction,
+  Transaction,
+  TransactionType,
+  UserProfile,
+} from '../types/finance';
 
 interface TransactionsViewProps {
   uid: string;
+  user: User;
+  profile: UserProfile | null;
   transactions: Transaction[];
   categories: Category[];
   cards: CreditCard[];
+  recurringTransactions?: RecurringTransaction[];
+  categoryRules?: CategoryRule[];
+  requestedSubView?: 'ledger' | 'recurring';
+  onChangeSubView?: (next: 'ledger' | 'recurring') => void;
   onOpenNew: (defaultType?: TransactionType) => void;
   onEditTransaction: (tx: Transaction) => void;
+  onNavigateTab?: (tab: AppTab) => void;
 }
 
 export function TransactionsView({
   uid,
+  user,
+  profile,
   transactions,
   categories,
   cards,
+  recurringTransactions = [],
+  categoryRules = [],
+  requestedSubView,
+  onChangeSubView,
   onOpenNew,
   onEditTransaction,
+  onNavigateTab,
 }: TransactionsViewProps) {
+  const [internalSubView, setInternalSubView] = useState<'ledger' | 'recurring'>('ledger');
+  const subView = requestedSubView ?? internalSubView;
+  const setSubView = (next: 'ledger' | 'recurring') => {
+    setInternalSubView(next);
+    onChangeSubView?.(next);
+  };
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -30,6 +105,42 @@ export function TransactionsView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Batch File Upload & Extraction (up to 10 files)
+  const [importerOpen, setImporterOpen] = useState(false);
+  const [attachments, setAttachments] = useState<AssistantAttachment[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [uploadHint, setUploadHint] = useState('');
+  const [defaultCardId, setDefaultCardId] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSummary, setUploadSummary] = useState<string | null>(null);
+  const [suggestedItems, setSuggestedItems] = useState<SuggestedTransaction[]>([]);
+  const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
+  const [savingBatch, setSavingBatch] = useState(false);
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Bulk selection, card assignment & bulk delete for Movimentações
+  const [selectedTxIds, setSelectedTxIds] = useState<Set<string>>(new Set());
+  const [bulkCardId, setBulkCardId] = useState('');
+  const [assigningCard, setAssigningCard] = useState(false);
+  const [bulkAssignMsg, setBulkAssignMsg] = useState<string | null>(null);
+  const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState(false);
+  const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteMsg, setBulkDeleteMsg] = useState<string | null>(null);
+
+  const today = getTodaySaoPauloISO();
+  const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const currentMonthKey = `${currentPeriod.year}-${String(currentPeriod.month).padStart(2, '0')}`;
+  const pendingRecurringCount = useMemo(
+    () =>
+      recurringTransactions.filter((r) => r.active && r.lastGeneratedMonth !== currentMonthKey)
+        .length,
+    [recurringTransactions, currentMonthKey]
+  );
 
   const cardNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -42,8 +153,16 @@ export function TransactionsView({
     return transactions.filter((tx) => {
       if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
       if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
-      if (cardFilter === 'none' && tx.cardId) return false;
-      if (cardFilter !== 'all' && cardFilter !== 'none' && tx.cardId !== cardFilter) return false;
+      if (cardFilter === 'none' && (tx.cardId || isBoletoTransaction(tx))) return false;
+      if (cardFilter === 'boletos' && !isBoletoTransaction(tx)) return false;
+      if (
+        cardFilter !== 'all' &&
+        cardFilter !== 'none' &&
+        cardFilter !== 'boletos' &&
+        tx.cardId !== cardFilter
+      ) {
+        return false;
+      }
       if (startDate && tx.date < startDate) return false;
       if (endDate && tx.date > endDate) return false;
       const resolvedCard = (tx.cardId && cardNameMap.get(tx.cardId)) || tx.cardName || '';
@@ -64,11 +183,167 @@ export function TransactionsView({
     let income = 0;
     let expense = 0;
     for (const tx of filtered) {
+      if (tx.isInvoicePayment) continue;
       if (tx.type === 'income') income += tx.amountCents;
       else expense += tx.amountCents;
     }
     return { income, expense, net: income - expense };
   }, [filtered]);
+
+  const filteredExpenses = useMemo(
+    () => filtered.filter((tx) => !tx.isInvoicePayment && tx.type === 'expense'),
+    [filtered]
+  );
+
+  const selectedFilteredIds = useMemo(() => {
+    const validIds = new Set(filtered.map((tx) => tx.id));
+    return Array.from(selectedTxIds).filter((id) => validIds.has(id));
+  }, [filtered, selectedTxIds]);
+
+  const selectedExpenseIds = useMemo(() => {
+    const validExpenseIds = new Set(filteredExpenses.map((tx) => tx.id));
+    return Array.from(selectedTxIds).filter((id) => validExpenseIds.has(id));
+  }, [filteredExpenses, selectedTxIds]);
+
+  const handleToggleSelectTx = (txId: string) => {
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setConfirmDeleteSelected(false);
+    setSelectedTxIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(txId)) next.delete(txId);
+      else next.add(txId);
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setConfirmDeleteSelected(false);
+    if (selectedFilteredIds.length === filtered.length && filtered.length > 0) {
+      setSelectedTxIds(new Set());
+    } else {
+      setSelectedTxIds(new Set(filtered.map((tx) => tx.id)));
+    }
+  };
+
+  const handleBulkAssignCard = async () => {
+    if (selectedExpenseIds.length === 0 || !bulkCardId || assigningCard) return;
+
+    const isBoletoTarget = bulkCardId === '__boleto__';
+    const targetCard = !isBoletoTarget ? cards.find((c) => c.id === bulkCardId) : undefined;
+    if (!isBoletoTarget && !targetCard) return;
+
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setAssigningCard(true);
+    try {
+      const count = selectedExpenseIds.length;
+      if (isBoletoTarget) {
+        await assignBoletoToTransactions(uid, selectedExpenseIds);
+        setSelectedTxIds(new Set());
+        setBulkAssignMsg(
+          `${count} ${
+            count === 1 ? 'despesa marcada como boleto' : 'despesas marcadas como boletos'
+          } na aba Faturas.`
+        );
+      } else if (targetCard) {
+        await assignCardToTransactions(uid, selectedExpenseIds, {
+          id: targetCard.id,
+          name: targetCard.name,
+        });
+        setSelectedTxIds(new Set());
+        setBulkAssignMsg(
+          `${count} ${count === 1 ? 'despesa vinculada' : 'despesas vinculadas'} ao cartão ${
+            targetCard.name
+          } na aba Faturas.`
+        );
+      }
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível enviar as despesas para a aba Faturas.')
+      );
+    } finally {
+      setAssigningCard(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedFilteredIds.length === 0 || bulkDeleting) return;
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setBulkDeleting(true);
+    try {
+      const deletedCount = await deleteTransactionsBatch(uid, selectedFilteredIds);
+      setSelectedTxIds(new Set());
+      setConfirmDeleteSelected(false);
+      setBulkDeleteMsg(
+        `${deletedCount} ${
+          deletedCount === 1 ? 'movimentação removida' : 'movimentações removidas'
+        } com sucesso.`
+      );
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível excluir os itens selecionados.')
+      );
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleDeleteFilteredTransactions = async () => {
+    if (filtered.length === 0 || bulkDeleting) return;
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setBulkDeleting(true);
+    try {
+      const deletedCount = await deleteTransactionsBatch(
+        uid,
+        filtered.map((tx) => tx.id)
+      );
+      setSelectedTxIds(new Set());
+      setConfirmDeleteAllOpen(false);
+      setBulkDeleteMsg(
+        `${deletedCount} ${
+          deletedCount === 1 ? 'movimentação filtrada removida' : 'movimentações filtradas removidas'
+        } com sucesso.`
+      );
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível remover os itens filtrados.')
+      );
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleDeleteAllTransactions = async () => {
+    if (transactions.length === 0 || bulkDeleting) return;
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setBulkDeleting(true);
+    try {
+      const deletedCount = await deleteAllUserTransactions(uid);
+      setSelectedTxIds(new Set());
+      setConfirmDeleteAllOpen(false);
+      setBulkDeleteMsg(
+        deletedCount > 0
+          ? `Todas as ${deletedCount} movimentações foram removidas com sucesso.`
+          : 'Nenhuma movimentação restante para remover.'
+      );
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível remover todas as movimentações.')
+      );
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
   const handleConfirmDelete = async (id: string) => {
     setDeleting(true);
@@ -78,10 +353,313 @@ export function TransactionsView({
       setConfirmDeleteId(null);
     } catch (err) {
       setDeleteError(
-        err instanceof Error ? err.message : 'Não foi possível excluir a movimentação.'
+        formatUserErrorMessage(err, 'Não foi possível excluir a movimentação.')
       );
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleFilesAdded = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploadError(null);
+    setImporterOpen(true);
+
+    const remainingSlots = MAX_ATTACHMENTS - attachments.length;
+    if (remainingSlots <= 0) {
+      setUploadError(`Você pode enviar no máximo ${MAX_ATTACHMENTS} arquivos por vez.`);
+      return;
+    }
+
+    const incomingFiles = Array.from(fileList);
+    if (incomingFiles.length > remainingSlots) {
+      setUploadError(
+        `Limite de ${MAX_ATTACHMENTS} arquivos: apenas os ${remainingSlots} primeiros arquivos adicionais foram carregados.`
+      );
+    }
+
+    const processed: AssistantAttachment[] = [];
+    for (const f of incomingFiles.slice(0, remainingSlots)) {
+      try {
+        const item = await processSelectedFile(f);
+        processed.push(item);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : 'Erro ao ler um dos arquivos.');
+      }
+    }
+
+    if (processed.length > 0) {
+      setAttachments((prev) => [...prev, ...processed]);
+    }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleAnalyzeFiles = async () => {
+    if (attachments.length === 0 || analyzing) return;
+
+    setUploadError(null);
+    setUploadSummary(null);
+    setSaveSuccessMsg(null);
+    setAnalyzing(true);
+
+    try {
+      const idToken = await user.getIdToken();
+      const batches = splitAttachmentsIntoBatches(attachments);
+      const isBoletoDefault = defaultCardId === '__boleto__';
+      const selectedDefaultCard =
+        !isBoletoDefault && defaultCardId ? cards.find((c) => c.id === defaultCardId) : undefined;
+
+      const allExtracted: SuggestedTransaction[] = [];
+      const summaries: string[] = [];
+
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
+        if (batches.length > 1) {
+          setBatchProgress(`Analisando lote ${bIdx + 1} de ${batches.length}...`);
+        } else {
+          setBatchProgress(`Analisando ${attachments.length} ${attachments.length === 1 ? 'arquivo' : 'arquivos'}...`);
+        }
+
+        const promptQuestion = [
+          uploadHint.trim(),
+          selectedDefaultCard
+            ? `Se forem compras no cartão e não houver outro cartão especificado, vincule ao cartão "${selectedDefaultCard.name}" (cardId: "${selectedDefaultCard.id}").`
+            : isBoletoDefault
+            ? 'Trate as despesas extraídas como boletos/guias de pagamento (isBoleto: true, cardId: "").'
+            : '',
+          'Extraia todas as receitas e despesas encontradas nos arquivos anexados.',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const res = await fetch('/api/assistant', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            mode: 'personal',
+            question: promptQuestion,
+            financialContext: {
+              origem: 'aba_movimentacoes',
+              totalMovimentacoes: transactions.length,
+            },
+            categories: categories.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+            cards: cards.map((card) => ({
+              id: card.id,
+              name: card.name,
+              lastDigits: card.lastDigits,
+            })),
+            attachments: batch.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              kind: a.kind,
+              data: a.data,
+            })),
+          }),
+        });
+
+        const rawResponseText = await res.text();
+        let data: {
+          reply?: string;
+          suggestedTransactions?: Array<
+            Omit<SuggestedTransaction, 'localId' | 'selected' | 'saved'>
+          >;
+          error?: string;
+        } = {};
+
+        if (rawResponseText) {
+          try {
+            data = JSON.parse(rawResponseText);
+          } catch {
+            if (res.status === 413) {
+              throw new Error(
+                'Um dos arquivos enviados excedeu o limite do servidor. Tente comprimir ou dividir o PDF.'
+              );
+            }
+            if (res.status === 502 || res.status === 503 || res.status === 504) {
+              throw new Error(
+                `O servidor demorou para responder ou reiniciou durante a análise (HTTP ${res.status}). Tente enviar menos arquivos por lote.`
+              );
+            }
+            if (res.status === 404 || rawResponseText.trimStart().startsWith('<')) {
+              throw new Error(`Rota /api/assistant indisponível (HTTP ${res.status}).`);
+            }
+            throw new Error(`Resposta inesperada do servidor (HTTP ${res.status}).`);
+          }
+        }
+
+        if (!res.ok) {
+          throw new Error(data.error || 'Erro ao analisar os arquivos enviados.');
+        }
+
+        try {
+          await incrementAiDailyUsage(uid, profile);
+        } catch (quotaErr) {
+          console.warn('Falha não crítica ao registrar uso diário:', quotaErr);
+        }
+
+        if (data.reply) {
+          summaries.push(data.reply);
+        }
+
+        if (Array.isArray(data.suggestedTransactions)) {
+          data.suggestedTransactions.forEach((item, idx) => {
+            const cardObj =
+              item.type === 'expense'
+                ? cards.find((c) => c.id === item.cardId) || selectedDefaultCard
+                : undefined;
+
+            allExtracted.push({
+              ...item,
+              cardId: cardObj?.id || '',
+              cardName: cardObj?.name || '',
+              isBoleto:
+                item.type === 'expense' && !cardObj
+                  ? Boolean(isBoletoDefault || item.isBoleto)
+                  : false,
+              localId: `tx_sug_${Date.now()}_${bIdx}_${idx}`,
+              selected: true,
+              saved: false,
+            });
+          });
+        }
+      }
+
+      const ruledItems = applyCategoryRulesToSuggestions(
+        allExtracted,
+        categoryRules,
+        cards,
+        categories
+      );
+
+      if (ruledItems.length > 0) {
+        const drafts: Record<string, string> = {};
+        ruledItems.forEach((m) => {
+          drafts[m.localId] = formatCentsForInput(m.amountCents);
+        });
+        setAmountDrafts(drafts);
+        setSuggestedItems(ruledItems);
+      } else {
+        setSuggestedItems([]);
+      }
+
+      setUploadSummary(
+        summaries.length > 0
+          ? summaries.join('\n\n')
+          : ruledItems.length > 0
+          ? `${ruledItems.length} lançamento(s) identificado(s) nos arquivos.`
+          : 'Nenhum lançamento financeiro foi identificado nos arquivos enviados.'
+      );
+      setAttachments([]);
+    } catch (err) {
+      setUploadError(
+        formatUserErrorMessage(err, 'Não foi possível analisar os arquivos.')
+      );
+    } finally {
+      setAnalyzing(false);
+      setBatchProgress(null);
+    }
+  };
+
+  const handleUpdateSuggestion = (
+    localId: string,
+    patch: Partial<SuggestedTransaction>
+  ) => {
+    setSuggestedItems((prev) =>
+      prev.map((item) => {
+        if (item.localId !== localId) return item;
+        const updated = { ...item, ...patch };
+        if (patch.type && patch.type !== item.type) {
+          const matchingCat = categories.find((c) => c.type === patch.type);
+          if (matchingCat) {
+            updated.categoryId = matchingCat.id;
+            updated.categoryName = matchingCat.name;
+          }
+          if (patch.type === 'income') {
+            updated.cardId = '';
+            updated.cardName = '';
+            updated.isBoleto = false;
+          }
+        }
+        return updated;
+      })
+    );
+  };
+
+  const handleSaveSelectedSuggestions = async () => {
+    const pendingToSave = suggestedItems.filter((item) => item.selected && !item.saved);
+    if (pendingToSave.length === 0 || savingBatch) return;
+
+    setUploadError(null);
+    setSaveSuccessMsg(null);
+    setSavingBatch(true);
+
+    let savedCount = 0;
+    const savedIds = new Set<string>();
+
+    try {
+      for (const item of pendingToSave) {
+        const rawAmount = amountDrafts[item.localId] ?? formatCentsForInput(item.amountCents);
+        const parsedCents = parseBRLInputToCents(rawAmount);
+        if (!parsedCents) {
+          throw new Error(`Valor inválido para "${item.description}". Confira o campo R$.`);
+        }
+        if (!item.description.trim()) {
+          throw new Error('Preencha a descrição de todos os lançamentos selecionados.');
+        }
+
+        const cat =
+          categories.find((c) => c.id === item.categoryId && c.type === item.type) ||
+          categories.find((c) => c.type === item.type);
+
+        if (!cat) {
+          throw new Error('Nenhuma categoria válida encontrada para este lançamento.');
+        }
+
+        const matchedCard =
+          item.type === 'expense' && item.cardId
+            ? cards.find((c) => c.id === item.cardId)
+            : undefined;
+
+        await createTransaction(uid, {
+          description: item.description.trim(),
+          amountCents: parsedCents,
+          type: item.type,
+          categoryId: cat.id,
+          categoryName: cat.name,
+          date: /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date : today,
+          notes: item.notes,
+          cardId: matchedCard?.id || '',
+          cardName: matchedCard?.name || '',
+          isBoleto: item.type === 'expense' && !matchedCard && Boolean(item.isBoleto),
+        });
+        savedIds.add(item.localId);
+        savedCount += 1;
+      }
+
+      setSuggestedItems((prev) =>
+        prev.map((item) => (savedIds.has(item.localId) ? { ...item, saved: true } : item))
+      );
+      setSaveSuccessMsg(
+        `${savedCount} ${
+          savedCount === 1 ? 'movimentação adicionada' : 'movimentações adicionadas'
+        } ao extrato com sucesso.`
+      );
+    } catch (err) {
+      if (savedIds.size > 0) {
+        setSuggestedItems((prev) =>
+          prev.map((item) => (savedIds.has(item.localId) ? { ...item, saved: true } : item))
+        );
+      }
+      setUploadError(
+        formatUserErrorMessage(err, 'Erro ao salvar os lançamentos selecionados.')
+      );
+    } finally {
+      setSavingBatch(false);
     }
   };
 
@@ -91,11 +669,44 @@ export function TransactionsView({
         <div>
           <h1 className="font-display text-2xl font-semibold text-slate-100">Movimentações</h1>
           <p className="text-sm text-slate-400 mt-0.5">
-            Consulte, filtre e gerencie todas as suas receitas e despesas
+            Consulte, filtre ou envie até {MAX_ATTACHMENTS} arquivos (PDF, fotos, Excel/CSV) para
+            lançar automaticamente
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {subView === 'ledger' && transactions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setBulkDeleteMsg(null);
+                setConfirmDeleteAllOpen((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                confirmDeleteAllOpen
+                  ? 'border-red-500 bg-red-600/20 text-red-200'
+                  : 'border-red-500/40 bg-red-950/20 hover:bg-red-950/40 text-red-300'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remover tudo
+            </button>
+          )}
+          {subView === 'ledger' && (
+            <button
+              type="button"
+              onClick={() => setImporterOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                importerOpen || attachments.length > 0
+                  ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                  : 'border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200'
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Enviar arquivos{attachments.length > 0 ? ` (${attachments.length}/${MAX_ATTACHMENTS})` : ''}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenNew('income')}
@@ -114,6 +725,282 @@ export function TransactionsView({
           </button>
         </div>
       </div>
+
+      {/* Sub-navigation: Extrato vs Recorrentes */}
+      <div className="inline-flex items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg">
+        <button
+          type="button"
+          onClick={() => setSubView('ledger')}
+          className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            subView === 'ledger'
+              ? 'bg-slate-800 text-white'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          Lançamentos ({transactions.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubView('recurring')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+            subView === 'recurring'
+              ? 'bg-slate-800 text-white'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Repeat className="w-3.5 h-3.5" />
+          Recorrentes ({recurringTransactions.length})
+          {pendingRecurringCount > 0 && (
+            <span className="text-amber-400 font-mono-tabular">
+              · {pendingRecurringCount} pendente{pendingRecurringCount > 1 ? 's' : ''}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {subView === 'recurring' ? (
+        <RecurringTransactionsPanel
+          uid={uid}
+          recurringTransactions={recurringTransactions}
+          categories={categories}
+          cards={cards}
+        />
+      ) : (
+        <>
+
+      {/* Multi-file Importer Panel (up to 10 files) */}
+      {(importerOpen || attachments.length > 0 || suggestedItems.length > 0) && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            handleFilesAdded(e.dataTransfer.files);
+          }}
+          className={`bg-[#111827] border rounded-xl p-5 space-y-4 transition-colors ${
+            dragging ? 'border-blue-500 bg-blue-950/15' : 'border-slate-800/90'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-100">
+                Importar movimentações por arquivo ({attachments.length}/{MAX_ATTACHMENTS})
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Arraste ou selecione até {MAX_ATTACHMENTS} arquivos: faturas/extratos PDF, fotos de
+                comprovantes Pix/notas fiscais ou planilhas Excel e CSV.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setImporterOpen(false)}
+              className="self-start sm:self-auto text-xs text-slate-400 hover:text-slate-200 px-2 py-1"
+            >
+              Ocultar painel
+            </button>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".pdf,image/*,.csv,.txt,.ofx,.xlsx,.xls"
+            onChange={(e) => handleFilesAdded(e.target.files)}
+            className="hidden"
+          />
+
+          <div
+            onClick={() => {
+              if (!analyzing && attachments.length < MAX_ATTACHMENTS) {
+                fileInputRef.current?.click();
+              }
+            }}
+            className={`border border-dashed rounded-xl p-5 text-center transition-colors ${
+              attachments.length >= MAX_ATTACHMENTS
+                ? 'border-slate-800 bg-[#0B1120]/40 cursor-default'
+                : 'border-slate-700 hover:border-blue-500/60 bg-[#0B1120]/70 cursor-pointer'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-2">
+              <div className="w-10 h-10 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
+                <Paperclip className="w-5 h-5" />
+              </div>
+              <p className="text-xs font-medium text-slate-200">
+                {attachments.length >= MAX_ATTACHMENTS
+                  ? `Limite de ${MAX_ATTACHMENTS} arquivos atingido`
+                  : `Clique para escolher arquivos ou arraste para cá (${
+                      MAX_ATTACHMENTS - attachments.length
+                    } disponíveis)`}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                PDF, JPG, PNG, WEBP, XLSX, XLS, CSV e OFX · envio em lote automático
+              </p>
+            </div>
+          </div>
+
+          {attachments.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-200"
+                  >
+                    {att.mimeType.startsWith('image/') ? (
+                      <ImageIcon className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    ) : att.mimeType === 'application/pdf' ? (
+                      <FileText className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                    ) : (
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                    <span className="truncate max-w-[180px]">{att.name}</span>
+                    <span className="text-[11px] text-slate-500 font-mono-tabular">
+                      {formatBytes(att.sizeBytes)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={analyzing}
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                      }
+                      className="text-slate-400 hover:text-red-400 disabled:opacity-40"
+                      aria-label={`Remover ${att.name}`}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <div className="md:col-span-6">
+                  <input
+                    type="text"
+                    value={uploadHint}
+                    onChange={(e) => setUploadHint(e.target.value)}
+                    disabled={analyzing}
+                    maxLength={250}
+                    placeholder="Opcional: instrução (ex.: tudo na categoria Mercado ou lançar na fatura)..."
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
+                  <select
+                    aria-label="Destino padrão para despesas extraídas"
+                    value={defaultCardId}
+                    disabled={analyzing}
+                    onChange={(e) => setDefaultCardId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+                  >
+                    <option value="">Destino automático (Conta / IA)</option>
+                    <option value="__boleto__">Boletos (aba Faturas)</option>
+                    {cards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Cartão: {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => setAttachments([])}
+                    className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-40 text-xs text-slate-300"
+                  >
+                    Limpar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={handleAnalyzeFiles}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {analyzing ? batchProgress || 'Analisando...' : 'Extrair lançamentos'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {uploadError && (
+            <div className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
+              {uploadError}
+            </div>
+          )}
+
+          {uploadSummary && (
+            <div className="p-3 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-300 whitespace-pre-wrap">
+              {uploadSummary}
+            </div>
+          )}
+
+          <SuggestedTransactionsPanel
+            uid={uid}
+            items={suggestedItems}
+            amountDrafts={amountDrafts}
+            categories={categories}
+            cards={cards}
+            existingTransactions={transactions}
+            categoryRules={categoryRules}
+            savingBatch={savingBatch}
+            saveSuccessMsg={saveSuccessMsg}
+            onUpdateItem={handleUpdateSuggestion}
+            onChangeAmountDraft={(localId, value) =>
+              setAmountDrafts((prev) => ({ ...prev, [localId]: value }))
+            }
+            onApplyCardBatch={(chosenId) => {
+              if (!chosenId) return;
+              if (chosenId === '__boleto__') {
+                setSuggestedItems((prev) =>
+                  prev.map((item) =>
+                    !item.saved && item.type === 'expense'
+                      ? { ...item, cardId: '', cardName: '', isBoleto: true }
+                      : item
+                  )
+                );
+                return;
+              }
+              if (chosenId === '__none__') {
+                setSuggestedItems((prev) =>
+                  prev.map((item) =>
+                    !item.saved && item.type === 'expense'
+                      ? { ...item, cardId: '', cardName: '', isBoleto: false }
+                      : item
+                  )
+                );
+                return;
+              }
+              const chosen = cards.find((c) => c.id === chosenId);
+              setSuggestedItems((prev) =>
+                prev.map((item) =>
+                  !item.saved && item.type === 'expense'
+                    ? {
+                        ...item,
+                        cardId: chosen?.id || '',
+                        cardName: chosen?.name || '',
+                        isBoleto: false,
+                      }
+                    : item
+                )
+              );
+            }}
+            onSaveSelected={handleSaveSelectedSuggestions}
+            onClose={() => {
+              setSuggestedItems([]);
+              setSaveSuccessMsg(null);
+            }}
+            onNavigateTab={onNavigateTab}
+          />
+        </div>
+      )}
 
       {/* Filters Toolbar */}
       <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-4 space-y-4">
@@ -202,22 +1089,21 @@ export function TransactionsView({
               ))}
             </div>
 
-            {cards.length > 0 && (
-              <select
-                aria-label="Filtrar por cartão"
-                value={cardFilter}
-                onChange={(e) => setCardFilter(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
-              >
-                <option value="all">Todos os cartões</option>
-                <option value="none">Sem cartão (Conta / Pix)</option>
-                {cards.map((card) => (
-                  <option key={card.id} value={card.id}>
-                    Cartão: {card.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <select
+              aria-label="Filtrar por fatura, cartão ou boleto"
+              value={cardFilter}
+              onChange={(e) => setCardFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+            >
+              <option value="all">Todas as formas</option>
+              <option value="boletos">Boletos (aba Faturas)</option>
+              <option value="none">Sem vínculo (Conta / Pix)</option>
+              {cards.map((card) => (
+                <option key={card.id} value={card.id}>
+                  Cartão: {card.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex flex-wrap items-center gap-5 text-xs">
@@ -247,9 +1133,164 @@ export function TransactionsView({
         </div>
       </div>
 
+      {confirmDeleteAllOpen && transactions.length > 0 && (
+        <div className="bg-red-950/30 border border-red-500/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-red-200">
+              Confirmar remoção em massa de movimentações
+            </p>
+            <p className="text-xs text-red-300/80">
+              Essa ação apaga permanentemente os lançamentos escolhidos e não pode ser desfeita.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {filtered.length > 0 && filtered.length < transactions.length && (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleDeleteFilteredTransactions}
+                className="px-3.5 py-2 rounded-lg border border-red-500/60 hover:bg-red-900/40 disabled:opacity-50 text-xs font-medium text-red-200 whitespace-nowrap"
+              >
+                {bulkDeleting ? 'Removendo...' : `Excluir filtrados (${filtered.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={handleDeleteAllTransactions}
+              className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap"
+            >
+              {bulkDeleting
+                ? 'Removendo tudo...'
+                : `Confirmar exclusão de tudo (${transactions.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={() => setConfirmDeleteAllOpen(false)}
+              className="px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-300"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
       {deleteError && (
         <div className="p-3.5 rounded-lg bg-red-950/40 border border-red-800/60 text-xs text-red-300">
           {deleteError}
+        </div>
+      )}
+
+      {bulkDeleteMsg && (
+        <div className="p-3.5 rounded-lg bg-emerald-950/40 border border-emerald-800/60 text-xs text-emerald-300 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{bulkDeleteMsg}</span>
+        </div>
+      )}
+
+      {bulkAssignMsg && (
+        <div className="p-3.5 rounded-lg bg-emerald-950/40 border border-emerald-800/60 text-xs text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            {bulkAssignMsg}
+          </span>
+          {onNavigateTab && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('cards')}
+              className="font-medium underline text-emerald-200 whitespace-nowrap"
+            >
+              Abrir aba Faturas
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Bulk Selection Bar: Delete Selected & Assign Card / Boleto */}
+      {selectedFilteredIds.length > 0 && (
+        <div className="bg-[#111827] border border-blue-500/40 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-200">
+            <CreditCardIcon className="w-4 h-4 text-blue-400 shrink-0" />
+            <span>
+              <strong>{selectedFilteredIds.length}</strong>{' '}
+              {selectedFilteredIds.length === 1 ? 'item selecionado' : 'itens selecionados'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedExpenseIds.length > 0 && (
+              <>
+                <select
+                  aria-label="Selecionar destino em Faturas"
+                  value={bulkCardId}
+                  onChange={(e) => setBulkCardId(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-100"
+                >
+                  <option value="">Enviar despesas para Faturas...</option>
+                  <option value="__boleto__">Boletos (aba Faturas)</option>
+                  {cards.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Cartão: {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!bulkCardId || assigningCard || bulkDeleting}
+                  onClick={handleBulkAssignCard}
+                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
+                >
+                  {assigningCard ? 'Enviando...' : `Enviar para Faturas (${selectedExpenseIds.length})`}
+                </button>
+              </>
+            )}
+
+            {confirmDeleteSelected ? (
+              <>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={handleBulkDeleteSelected}
+                  className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-xs font-medium text-white whitespace-nowrap"
+                >
+                  {bulkDeleting
+                    ? 'Excluindo...'
+                    : `Confirmar exclusão (${selectedFilteredIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkDeleting}
+                  onClick={() => setConfirmDeleteSelected(false)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-300"
+                >
+                  Voltar
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setConfirmDeleteSelected(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-500/40 bg-red-950/20 hover:bg-red-950/40 text-xs font-medium text-red-300 whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Excluir selecionados ({selectedFilteredIds.length})
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={() => {
+                setSelectedTxIds(new Set());
+                setConfirmDeleteSelected(false);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs text-slate-300"
+            >
+              Limpar seleção
+            </button>
+          </div>
         </div>
       )}
 
@@ -259,7 +1300,8 @@ export function TransactionsView({
           <div className="p-10 text-center space-y-2">
             <p className="text-sm text-slate-300">Nenhuma movimentação encontrada.</p>
             <p className="text-xs text-slate-500">
-              Ajuste os filtros acima ou cadastre um novo lançamento.
+              Ajuste os filtros acima, cadastre um lançamento ou envie até {MAX_ATTACHMENTS}{' '}
+              arquivos para extrair automaticamente.
             </p>
           </div>
         ) : (
@@ -267,6 +1309,18 @@ export function TransactionsView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-800/80 text-xs text-slate-400">
+                  <th className="py-3 pl-5 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filtered.length > 0 && selectedFilteredIds.length === filtered.length
+                      }
+                      onChange={handleSelectAllFiltered}
+                      disabled={filtered.length === 0}
+                      aria-label="Selecionar todas as movimentações filtradas"
+                      className="rounded border-slate-700 bg-[#0B1120] text-blue-600"
+                    />
+                  </th>
                   <th className="py-3 px-5 font-medium">Data</th>
                   <th className="py-3 px-4 font-medium">Descrição</th>
                   <th className="py-3 px-4 font-medium">Categoria</th>
@@ -277,25 +1331,55 @@ export function TransactionsView({
               <tbody className="divide-y divide-slate-800/60 text-sm">
                 {filtered.map((tx) => (
                   <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
+                    <td className="py-3 pl-5 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedTxIds.has(tx.id)}
+                        onChange={() => handleToggleSelectTx(tx.id)}
+                        aria-label={`Selecionar ${tx.description}`}
+                        className="rounded border-slate-700 bg-[#0B1120] text-blue-600"
+                      />
+                    </td>
                     <td className="py-3 px-5 font-mono-tabular text-xs text-slate-400 whitespace-nowrap">
                       {formatDateBR(tx.date)}
                     </td>
                     <td className="py-3 px-4">
-                      <p className="font-medium text-slate-200">{tx.description}</p>
+                      <p className="font-medium text-slate-200">
+                        {tx.description}
+                        {tx.isInvoicePayment && (
+                          <span className="ml-2 text-[11px] text-emerald-400 font-normal">
+                            (Conciliação de fatura · não duplica despesa)
+                          </span>
+                        )}
+                      </p>
                       {tx.notes && (
                         <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">{tx.notes}</p>
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
-                      {tx.type === 'income' ? 'Receita' : 'Despesa'} · {tx.categoryName}
-                      {tx.cardId ? ` · ${cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'}` : ''}
+                      {tx.isInvoicePayment
+                        ? 'Conciliação'
+                        : tx.type === 'income'
+                        ? 'Receita'
+                        : 'Despesa'}{' '}
+                      · {tx.categoryName}
+                      {tx.cardId
+                        ? ` · ${cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'}`
+                        : isBoletoTransaction(tx)
+                        ? ` · Boleto (${tx.boletoPaid ? 'Pago' : 'Em aberto'})`
+                        : ''}
                     </td>
                     <td
                       className={`py-3 px-4 font-mono-tabular text-right font-medium whitespace-nowrap ${
-                        tx.type === 'income' ? 'text-emerald-400' : 'text-red-400'
+                        tx.isInvoicePayment
+                          ? 'text-slate-400'
+                          : tx.type === 'income'
+                          ? 'text-emerald-400'
+                          : 'text-red-400'
                       }`}
                     >
-                      {tx.type === 'income' ? '+' : '-'} {formatCurrencyBRL(tx.amountCents)}
+                      {tx.isInvoicePayment ? '' : tx.type === 'income' ? '+ ' : '- '}
+                      {formatCurrencyBRL(tx.amountCents)}
                     </td>
                     <td className="py-3 px-5 text-right whitespace-nowrap">
                       {confirmDeleteId === tx.id ? (
@@ -344,6 +1428,8 @@ export function TransactionsView({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

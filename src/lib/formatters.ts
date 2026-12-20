@@ -108,3 +108,30 @@ export function getFullMonthLabel(year: number, month: number): string {
   const name = MONTH_NAMES_PT[month - 1] ?? String(month);
   return `${name} de ${year}`;
 }
+
+export function formatUserErrorMessage(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+
+  if (trimmed.startsWith('{') && trimmed.includes('"operationType"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string };
+      const inner = String(parsed.error || '').toLowerCase();
+      if (inner.includes('permission') || inner.includes('missing or insufficient')) {
+        return 'Você não tem permissão para concluir esta operação ou sua sessão precisa ser renovada.';
+      }
+      if (inner.includes('offline') || inner.includes('unavailable') || inner.includes('network')) {
+        return 'Sem conexão com o servidor no momento. Verifique sua internet e tente novamente.';
+      }
+      if (inner.includes('not-found') || inner.includes('no document to update')) {
+        return 'O registro não foi encontrado ou já foi removido.';
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  return trimmed;
+}

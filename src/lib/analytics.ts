@@ -1,24 +1,209 @@
 import {
   Category,
+  CategoryBudgetProgress,
   CategorySummaryItem,
+  CreditCard,
   DashboardAnalytics,
   FamilyContextForAI,
   FamilyGroup,
   FamilyMemberSummary,
+  FinancialAlert,
   FinancialContextForAI,
+  FinancialGoal,
+  MonthForecast,
   MonthlyPoint,
+  RecurringTransaction,
   Transaction,
 } from '../types/finance';
 import {
   formatCurrencyBRL,
   formatDateBR,
+  getCurrentMonthYearSaoPaulo,
   getFullMonthLabel,
   getMonthLabel,
   getTodaySaoPauloISO,
 } from './formatters';
+import { isBoletoTransaction } from './importIntelligence';
+
+export type BoletoDueStatus = 'paid' | 'overdue' | 'due_soon' | 'open';
+
+export function diffDaysISO(targetISO: string, baseISO: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetISO) || !/^\d{4}-\d{2}-\d{2}$/.test(baseISO)) {
+    return 0;
+  }
+  const targetMs = Date.UTC(
+    Number(targetISO.slice(0, 4)),
+    Number(targetISO.slice(5, 7)) - 1,
+    Number(targetISO.slice(8, 10))
+  );
+  const baseMs = Date.UTC(
+    Number(baseISO.slice(0, 4)),
+    Number(baseISO.slice(5, 7)) - 1,
+    Number(baseISO.slice(8, 10))
+  );
+  return Math.round((targetMs - baseMs) / 86_400_000);
+}
+
+export function getBoletoDueStatus(tx: Transaction, todayISO: string = getTodaySaoPauloISO()): BoletoDueStatus {
+  if (tx.boletoPaid) return 'paid';
+  const days = diffDaysISO(tx.date, todayISO);
+  if (days < 0) return 'overdue';
+  if (days <= 5) return 'due_soon';
+  return 'open';
+}
+
+export interface InvoicesAndBoletosSummary {
+  cardsMonthSpendCents: number;
+  cardsMonthPaidCents: number;
+  cardsMonthOpenCents: number;
+  cardsOpenUpToMonthCents: number;
+  cardsAllTimeOpenCents: number;
+  boletosMonthTotalCents: number;
+  boletosMonthPaidCents: number;
+  boletosMonthOpenCents: number;
+  boletosOpenUpToMonthCents: number;
+  boletosOpenCount: number;
+  boletosOverdueCount: number;
+  boletosOverdueCents: number;
+  boletosDueSoonCount: number;
+  boletosDueSoonCents: number;
+  totalMonthInvoicesCents: number;
+  totalMonthPaidCents: number;
+  totalOpenUpToMonthCents: number;
+}
+
+export function computeInvoicesAndBoletosSummary(
+  transactions: Transaction[],
+  cards: CreditCard[],
+  selectedMonth: number,
+  selectedYear: number
+): InvoicesAndBoletosSummary {
+  const selectedKey = toMonthKey(selectedYear, selectedMonth);
+  const todayISO = getTodaySaoPauloISO();
+  const cardIdSet = new Set(cards.map((c) => c.id));
+
+  const cardMonthSpend = new Map<string, number>();
+  const cardMonthPaid = new Map<string, number>();
+  const cardUpToSpend = new Map<string, number>();
+  const cardUpToPaid = new Map<string, number>();
+  const cardAllSpend = new Map<string, number>();
+  const cardAllPaid = new Map<string, number>();
+
+  let boletosMonthTotalCents = 0;
+  let boletosMonthPaidCents = 0;
+  let boletosMonthOpenCents = 0;
+  let boletosOpenUpToMonthCents = 0;
+  let boletosOpenCount = 0;
+  let boletosOverdueCount = 0;
+  let boletosOverdueCents = 0;
+  let boletosDueSoonCount = 0;
+  let boletosDueSoonCents = 0;
+
+  for (const tx of transactions) {
+    if (tx.isInvoicePayment) {
+      if (tx.cardId && cardIdSet.has(tx.cardId)) {
+        const effMonth =
+          tx.invoiceMonthKey && /^\d{4}-\d{2}$/.test(tx.invoiceMonthKey)
+            ? tx.invoiceMonthKey
+            : tx.date.slice(0, 7);
+        cardAllPaid.set(tx.cardId, (cardAllPaid.get(tx.cardId) ?? 0) + tx.amountCents);
+        if (effMonth === selectedKey) {
+          cardMonthPaid.set(tx.cardId, (cardMonthPaid.get(tx.cardId) ?? 0) + tx.amountCents);
+        }
+        if (effMonth <= selectedKey) {
+          cardUpToPaid.set(tx.cardId, (cardUpToPaid.get(tx.cardId) ?? 0) + tx.amountCents);
+        }
+      }
+      continue;
+    }
+
+    if (tx.type !== 'expense') continue;
+
+    if (tx.cardId && cardIdSet.has(tx.cardId)) {
+      const mKey = tx.date.slice(0, 7);
+      cardAllSpend.set(tx.cardId, (cardAllSpend.get(tx.cardId) ?? 0) + tx.amountCents);
+      if (mKey === selectedKey) {
+        cardMonthSpend.set(tx.cardId, (cardMonthSpend.get(tx.cardId) ?? 0) + tx.amountCents);
+      }
+      if (mKey <= selectedKey) {
+        cardUpToSpend.set(tx.cardId, (cardUpToSpend.get(tx.cardId) ?? 0) + tx.amountCents);
+      }
+      continue;
+    }
+
+    if (isBoletoTransaction(tx)) {
+      const mKey = tx.date.slice(0, 7);
+      const status = getBoletoDueStatus(tx, todayISO);
+      if (mKey === selectedKey) {
+        boletosMonthTotalCents += tx.amountCents;
+        if (tx.boletoPaid) boletosMonthPaidCents += tx.amountCents;
+        else boletosMonthOpenCents += tx.amountCents;
+      }
+      if (!tx.boletoPaid && mKey <= selectedKey) {
+        boletosOpenUpToMonthCents += tx.amountCents;
+        boletosOpenCount += 1;
+      }
+      if (status === 'overdue') {
+        boletosOverdueCount += 1;
+        boletosOverdueCents += tx.amountCents;
+      } else if (status === 'due_soon') {
+        boletosDueSoonCount += 1;
+        boletosDueSoonCents += tx.amountCents;
+      }
+    }
+  }
+
+  let cardsMonthSpendCents = 0;
+  let cardsMonthPaidCents = 0;
+  let cardsMonthOpenCents = 0;
+  let cardsOpenUpToMonthCents = 0;
+  let cardsAllTimeOpenCents = 0;
+
+  for (const c of cards) {
+    const ms = cardMonthSpend.get(c.id) ?? 0;
+    const mp = cardMonthPaid.get(c.id) ?? 0;
+    const us = cardUpToSpend.get(c.id) ?? 0;
+    const up = cardUpToPaid.get(c.id) ?? 0;
+    const as = cardAllSpend.get(c.id) ?? 0;
+    const ap = cardAllPaid.get(c.id) ?? 0;
+
+    cardsMonthSpendCents += ms;
+    cardsMonthPaidCents += mp;
+    cardsMonthOpenCents += Math.max(0, ms - mp);
+    cardsOpenUpToMonthCents += Math.max(0, us - up);
+    cardsAllTimeOpenCents += Math.max(0, as - ap);
+  }
+
+  return {
+    cardsMonthSpendCents,
+    cardsMonthPaidCents,
+    cardsMonthOpenCents,
+    cardsOpenUpToMonthCents,
+    cardsAllTimeOpenCents,
+    boletosMonthTotalCents,
+    boletosMonthPaidCents,
+    boletosMonthOpenCents,
+    boletosOpenUpToMonthCents,
+    boletosOpenCount,
+    boletosOverdueCount,
+    boletosOverdueCents,
+    boletosDueSoonCount,
+    boletosDueSoonCents,
+    totalMonthInvoicesCents: cardsMonthSpendCents + boletosMonthTotalCents,
+    totalMonthPaidCents: cardsMonthPaidCents + boletosMonthPaidCents,
+    totalOpenUpToMonthCents: cardsOpenUpToMonthCents + boletosOpenUpToMonthCents,
+  };
+}
 
 function toMonthKey(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function addMonthsToKey(year: number, month: number, offset: number): string {
+  const zeroBased = month - 1 + offset;
+  const nextYear = year + Math.floor(zeroBased / 12);
+  const nextMonth = ((zeroBased % 12) + 12) % 12 + 1;
+  return toMonthKey(nextYear, nextMonth);
 }
 
 function getPreviousMonth(year: number, month: number): { year: number; month: number } {
@@ -48,6 +233,10 @@ export function computeDashboardAnalytics(
   let totalExpenseAllTime = 0;
 
   const selectedKey = toMonthKey(selectedYear, selectedMonth);
+  const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const currentMonthKey = toMonthKey(currentPeriod.year, currentPeriod.month);
+  const balanceCutoffKey = selectedKey > currentMonthKey ? selectedKey : currentMonthKey;
+
   const prev = getPreviousMonth(selectedYear, selectedMonth);
   const prevKey = toMonthKey(prev.year, prev.month);
 
@@ -60,11 +249,15 @@ export function computeDashboardAnalytics(
   const monthlyBucketMap = new Map<string, { incomeCents: number; expenseCents: number }>();
 
   for (const tx of transactions) {
+    if (tx.isInvoicePayment) continue;
+
     const mKey = tx.date.slice(0, 7);
-    if (tx.type === 'income') {
-      totalIncomeAllTime += tx.amountCents;
-    } else {
-      totalExpenseAllTime += tx.amountCents;
+    if (mKey <= balanceCutoffKey) {
+      if (tx.type === 'income') {
+        totalIncomeAllTime += tx.amountCents;
+      } else {
+        totalExpenseAllTime += tx.amountCents;
+      }
     }
 
     const bucket = monthlyBucketMap.get(mKey) || { incomeCents: 0, expenseCents: 0 };
@@ -221,27 +414,410 @@ export function computeDashboardAnalytics(
   };
 }
 
+export function computeCategoryBudgets(
+  categories: Category[],
+  transactions: Transaction[],
+  selectedMonth: number,
+  selectedYear: number
+): CategoryBudgetProgress[] {
+  const selectedKey = toMonthKey(selectedYear, selectedMonth);
+  const spentByCategory = new Map<string, number>();
+
+  for (const tx of transactions) {
+    if (tx.isInvoicePayment) continue;
+    if (tx.type === 'expense' && tx.date.startsWith(selectedKey)) {
+      spentByCategory.set(
+        tx.categoryId,
+        (spentByCategory.get(tx.categoryId) ?? 0) + tx.amountCents
+      );
+    }
+  }
+
+  return categories
+    .filter(
+      (cat) =>
+        cat.type === 'expense' &&
+        typeof cat.monthlyLimitCents === 'number' &&
+        cat.monthlyLimitCents > 0
+    )
+    .map((cat) => {
+      const limitCents = cat.monthlyLimitCents ?? 0;
+      const spentCents = spentByCategory.get(cat.id) ?? 0;
+      const percentage = limitCents > 0 ? Math.round((spentCents / limitCents) * 1000) / 10 : 0;
+      const status: CategoryBudgetProgress['status'] =
+        spentCents > limitCents ? 'exceeded' : percentage >= 80 ? 'warning' : 'within';
+      return {
+        categoryId: cat.id,
+        categoryName: cat.name,
+        color: cat.color,
+        limitCents,
+        spentCents,
+        remainingCents: limitCents - spentCents,
+        percentage,
+        status,
+      };
+    })
+    .sort((a, b) => b.percentage - a.percentage);
+}
+
+export function computeMonthForecast(
+  transactions: Transaction[],
+  recurringTransactions: RecurringTransaction[],
+  selectedMonth: number,
+  selectedYear: number
+): MonthForecast {
+  const selectedKey = toMonthKey(selectedYear, selectedMonth);
+  const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const currentMonthKey = toMonthKey(currentPeriod.year, currentPeriod.month);
+  const threeMonthsAheadKey = addMonthsToKey(selectedYear, selectedMonth, 3);
+
+  let realizedIncomeCents = 0;
+  let realizedExpenseCents = 0;
+  let balanceThroughSelectedMonth = 0;
+  let futureCardInstallments3MonthsCents = 0;
+
+  for (const tx of transactions) {
+    if (tx.isInvoicePayment) continue;
+    const mKey = tx.date.slice(0, 7);
+
+    if (mKey <= selectedKey) {
+      balanceThroughSelectedMonth += tx.type === 'income' ? tx.amountCents : -tx.amountCents;
+    }
+
+    if (mKey === selectedKey) {
+      if (tx.type === 'income') realizedIncomeCents += tx.amountCents;
+      else realizedExpenseCents += tx.amountCents;
+    } else if (
+      mKey > selectedKey &&
+      mKey <= threeMonthsAheadKey &&
+      tx.type === 'expense' &&
+      (Boolean(tx.cardId) || (typeof tx.installmentTotal === 'number' && tx.installmentTotal > 1))
+    ) {
+      futureCardInstallments3MonthsCents += tx.amountCents;
+    }
+  }
+
+  let pendingRecurringIncomeCents = 0;
+  let pendingRecurringExpenseCents = 0;
+
+  if (selectedKey >= currentMonthKey) {
+    for (const r of recurringTransactions) {
+      if (!r.active) continue;
+      if (selectedKey === currentMonthKey && r.lastGeneratedMonth === currentMonthKey) {
+        continue;
+      }
+      if (r.type === 'income') pendingRecurringIncomeCents += r.amountCents;
+      else pendingRecurringExpenseCents += r.amountCents;
+    }
+  }
+
+  const projectedIncomeCents = realizedIncomeCents + pendingRecurringIncomeCents;
+  const projectedExpenseCents = realizedExpenseCents + pendingRecurringExpenseCents;
+  const projectedResultCents = projectedIncomeCents - projectedExpenseCents;
+  const projectedEndBalanceCents =
+    balanceThroughSelectedMonth + pendingRecurringIncomeCents - pendingRecurringExpenseCents;
+
+  return {
+    realizedIncomeCents,
+    realizedExpenseCents,
+    pendingRecurringIncomeCents,
+    pendingRecurringExpenseCents,
+    projectedIncomeCents,
+    projectedExpenseCents,
+    projectedResultCents,
+    projectedEndBalanceCents,
+    futureCardInstallments3MonthsCents,
+  };
+}
+
+export function computeFinancialAlerts(
+  transactions: Transaction[],
+  categories: Category[],
+  cards: CreditCard[],
+  recurringTransactions: RecurringTransaction[],
+  goals: FinancialGoal[],
+  selectedMonth: number,
+  selectedYear: number
+): FinancialAlert[] {
+  const alerts: FinancialAlert[] = [];
+  const selectedKey = toMonthKey(selectedYear, selectedMonth);
+  const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const currentMonthKey = toMonthKey(currentPeriod.year, currentPeriod.month);
+  const todayISO = getTodaySaoPauloISO();
+  const todayDay = Number(todayISO.slice(8, 10));
+
+  // 1. Category Budgets Alerts
+  const budgets = computeCategoryBudgets(categories, transactions, selectedMonth, selectedYear);
+  for (const b of budgets) {
+    if (b.status === 'exceeded') {
+      alerts.push({
+        id: `budget-exceeded-${b.categoryId}`,
+        severity: 'critical',
+        title: `Orçamento excedido em ${b.categoryName}`,
+        detail: `${formatCurrencyBRL(b.spentCents)} gastos de ${formatCurrencyBRL(b.limitCents)} (${b.percentage.toFixed(0)}%).`,
+        actionLabel: 'Ajustar orçamento',
+        actionTab: 'categories',
+      });
+    } else if (b.status === 'warning') {
+      alerts.push({
+        id: `budget-warning-${b.categoryId}`,
+        severity: 'warning',
+        title: `${b.categoryName} chegou a ${b.percentage.toFixed(0)}% do teto`,
+        detail: `Restam ${formatCurrencyBRL(b.remainingCents)} do orçamento mensal.`,
+        actionLabel: 'Ver categorias',
+        actionTab: 'categories',
+      });
+    }
+  }
+
+  // 2. Credit Card Utilization & Closing/Due Reminders
+  const cardUpToMonthSpend = new Map<string, number>();
+  const cardUpToMonthPaid = new Map<string, number>();
+  const cardAllSpend = new Map<string, number>();
+  const cardAllPaid = new Map<string, number>();
+
+  for (const tx of transactions) {
+    if (!tx.cardId) continue;
+    const mKey = tx.isInvoicePayment
+      ? tx.invoiceMonthKey || tx.date.slice(0, 7)
+      : tx.date.slice(0, 7);
+
+    if (tx.isInvoicePayment) {
+      cardAllPaid.set(tx.cardId, (cardAllPaid.get(tx.cardId) ?? 0) + tx.amountCents);
+      if (mKey <= selectedKey) {
+        cardUpToMonthPaid.set(
+          tx.cardId,
+          (cardUpToMonthPaid.get(tx.cardId) ?? 0) + tx.amountCents
+        );
+      }
+      continue;
+    }
+    if (tx.type !== 'expense') continue;
+    cardAllSpend.set(tx.cardId, (cardAllSpend.get(tx.cardId) ?? 0) + tx.amountCents);
+    if (mKey <= selectedKey) {
+      cardUpToMonthSpend.set(
+        tx.cardId,
+        (cardUpToMonthSpend.get(tx.cardId) ?? 0) + tx.amountCents
+      );
+    }
+  }
+
+  for (const card of cards) {
+    const upToMonthSpend = cardUpToMonthSpend.get(card.id) ?? 0;
+    const upToMonthPaid = cardUpToMonthPaid.get(card.id) ?? 0;
+    const unpaidCurrent = Math.max(0, upToMonthSpend - upToMonthPaid);
+    const allSpend = cardAllSpend.get(card.id) ?? 0;
+    const allPaid = cardAllPaid.get(card.id) ?? 0;
+    const committedCents = Math.max(0, allSpend - allPaid);
+
+    if (card.limitCents > 0) {
+      const pct = (committedCents / card.limitCents) * 100;
+      if (pct > 100) {
+        alerts.push({
+          id: `card-over-${card.id}`,
+          severity: 'critical',
+          title: `Limite comprometido no cartão ${card.name}`,
+          detail: `${formatCurrencyBRL(committedCents)} comprometidos (fatura + parcelas) sobre limite de ${formatCurrencyBRL(card.limitCents)}.`,
+          actionLabel: 'Abrir Faturas',
+          actionTab: 'cards',
+        });
+      } else if (pct >= 80) {
+        alerts.push({
+          id: `card-warn-${card.id}`,
+          severity: 'warning',
+          title: `${card.name} com ${pct.toFixed(0)}% do limite comprometido`,
+          detail: `Disponível real estimado: ${formatCurrencyBRL(Math.max(0, card.limitCents - committedCents))}.`,
+          actionLabel: 'Ver faturas',
+          actionTab: 'cards',
+        });
+      }
+    }
+
+    if (selectedKey === currentMonthKey && unpaidCurrent > 0 && card.dueDay > 0) {
+      const daysToDue = card.dueDay - todayDay;
+      if (daysToDue >= 0 && daysToDue <= 5) {
+        alerts.push({
+          id: `card-due-${card.id}`,
+          severity: daysToDue <= 2 ? 'warning' : 'info',
+          title:
+            daysToDue === 0
+              ? `Fatura de ${card.name} vence hoje`
+              : `Fatura de ${card.name} vence em ${daysToDue} dia${daysToDue > 1 ? 's' : ''}`,
+          detail: `Saldo em aberto: ${formatCurrencyBRL(unpaidCurrent)}.`,
+          actionLabel: 'Conciliar fatura',
+          actionTab: 'cards',
+        });
+      }
+    }
+  }
+
+  // 2b. Overdue, Due-Soon & Open Boletos Alerts
+  const boletoItems = transactions.filter((tx) => isBoletoTransaction(tx));
+  const overdueBoletos = boletoItems.filter(
+    (tx) => !tx.boletoPaid && getBoletoDueStatus(tx, todayISO) === 'overdue'
+  );
+  const dueSoonBoletos = boletoItems.filter(
+    (tx) => !tx.boletoPaid && getBoletoDueStatus(tx, todayISO) === 'due_soon'
+  );
+
+  if (overdueBoletos.length > 0 && selectedKey === currentMonthKey) {
+    const overdueTotal = overdueBoletos.reduce((sum, tx) => sum + tx.amountCents, 0);
+    alerts.push({
+      id: 'boletos-overdue',
+      severity: 'critical',
+      title: `${overdueBoletos.length} ${
+        overdueBoletos.length === 1 ? 'boleto vencido' : 'boletos vencidos'
+      }`,
+      detail: `Total em atraso: ${formatCurrencyBRL(overdueTotal)}. Regularize ou marque como pago em Faturas.`,
+      actionLabel: 'Ver vencidos',
+      actionTab: 'cards',
+    });
+  } else if (dueSoonBoletos.length > 0 && selectedKey === currentMonthKey) {
+    const dueSoonTotal = dueSoonBoletos.reduce((sum, tx) => sum + tx.amountCents, 0);
+    alerts.push({
+      id: 'boletos-due-soon',
+      severity: 'warning',
+      title: `${dueSoonBoletos.length} ${
+        dueSoonBoletos.length === 1 ? 'boleto vence em breve' : 'boletos vencem em breve'
+      }`,
+      detail: `Vencimento nos próximos 5 dias · Total: ${formatCurrencyBRL(dueSoonTotal)}.`,
+      actionLabel: 'Abrir Faturas',
+      actionTab: 'cards',
+    });
+  } else {
+    const openBoletos = boletoItems.filter(
+      (tx) => !tx.boletoPaid && tx.date.slice(0, 7) <= currentMonthKey
+    );
+    if (openBoletos.length > 0 && selectedKey === currentMonthKey) {
+      const openBoletosTotal = openBoletos.reduce((sum, tx) => sum + tx.amountCents, 0);
+      alerts.push({
+        id: 'boletos-open-month',
+        severity: 'info',
+        title: `${openBoletos.length} ${
+          openBoletos.length === 1 ? 'boleto em aberto' : 'boletos em aberto'
+        } em Faturas`,
+        detail: `Total pendente para pagamento: ${formatCurrencyBRL(openBoletosTotal)}.`,
+        actionLabel: 'Abrir Faturas',
+        actionTab: 'cards',
+      });
+    }
+  }
+
+  // 3. Overdue Recurring Items (in current month)
+  const overdueRecurrings = recurringTransactions.filter(
+    (r) =>
+      r.active &&
+      r.lastGeneratedMonth !== currentMonthKey &&
+      r.dayOfMonth <= todayDay
+  );
+  if (overdueRecurrings.length > 0) {
+    alerts.push({
+      id: 'recurring-overdue',
+      severity: 'warning',
+      title: `${overdueRecurrings.length} ${
+        overdueRecurrings.length === 1
+          ? 'recorrência com data atingida'
+          : 'recorrências com data atingida'
+      }`,
+      detail: `Ex.: ${overdueRecurrings[0].description} (dia ${overdueRecurrings[0].dayOfMonth}).`,
+      actionLabel: 'Lançar pendentes',
+      actionTab: 'transactions',
+      actionSection: 'recurring',
+    });
+  }
+
+  // 4. Goals Deadlines
+  const todayDateMs = Date.UTC(
+    Number(todayISO.slice(0, 4)),
+    Number(todayISO.slice(5, 7)) - 1,
+    Number(todayISO.slice(8, 10))
+  );
+  for (const g of goals) {
+    if (g.status === 'completed' || !g.deadline || g.targetCents <= 0) continue;
+    const progress = (g.currentCents / g.targetCents) * 100;
+    if (progress >= 100) continue;
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(g.deadline)) {
+      const deadlineMs = Date.UTC(
+        Number(g.deadline.slice(0, 4)),
+        Number(g.deadline.slice(5, 7)) - 1,
+        Number(g.deadline.slice(8, 10))
+      );
+      const daysRemaining = Math.round((deadlineMs - todayDateMs) / 86_400_000);
+      if (daysRemaining < 0) {
+        alerts.push({
+          id: `goal-overdue-${g.id}`,
+          severity: 'warning',
+          title: `Prazo atingido na meta "${g.title}"`,
+          detail: `Acumulado: ${formatCurrencyBRL(g.currentCents)} de ${formatCurrencyBRL(g.targetCents)} (${progress.toFixed(0)}%).`,
+          actionLabel: 'Abrir Metas',
+          actionTab: 'categories',
+          actionSection: 'goals',
+        });
+      } else if (daysRemaining <= 30 && progress < 80) {
+        alerts.push({
+          id: `goal-soon-${g.id}`,
+          severity: 'info',
+          title: `Meta "${g.title}" vence em ${daysRemaining} dia${daysRemaining !== 1 ? 's' : ''}`,
+          detail: `Faltam ${formatCurrencyBRL(Math.max(0, g.targetCents - g.currentCents))} para atingir o objetivo.`,
+          actionLabel: 'Fazer aporte',
+          actionTab: 'categories',
+          actionSection: 'goals',
+        });
+      }
+    }
+  }
+
+  const severityWeight: Record<FinancialAlert['severity'], number> = {
+    critical: 0,
+    warning: 1,
+    info: 2,
+  };
+
+  return alerts
+    .sort((a, b) => severityWeight[a.severity] - severityWeight[b.severity])
+    .slice(0, 6);
+}
+
 export function buildFinancialContextForAI(
   transactions: Transaction[],
   categories: Category[],
   selectedMonth: number,
-  selectedYear: number
+  selectedYear: number,
+  recurringTransactions: RecurringTransaction[] = [],
+  goals: FinancialGoal[] = [],
+  cards: CreditCard[] = []
 ): FinancialContextForAI {
   const analytics = computeDashboardAnalytics(transactions, categories, selectedMonth, selectedYear);
+  const budgets = computeCategoryBudgets(categories, transactions, selectedMonth, selectedYear);
+  const forecast = computeMonthForecast(transactions, recurringTransactions, selectedMonth, selectedYear);
+  const alerts = computeFinancialAlerts(
+    transactions,
+    categories,
+    cards,
+    recurringTransactions,
+    goals,
+    selectedMonth,
+    selectedYear
+  );
+
   const selectedKey = toMonthKey(selectedYear, selectedMonth);
   const prev = getPreviousMonth(selectedYear, selectedMonth);
   const prevKey = toMonthKey(prev.year, prev.month);
+  const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const currentMonthKey = toMonthKey(currentPeriod.year, currentPeriod.month);
 
   // Previous month expenses by category for trend comparison
   const prevCatTotals = new Map<string, number>();
   for (const tx of transactions) {
+    if (tx.isInvoicePayment) continue;
     if (tx.type === 'expense' && tx.date.startsWith(prevKey)) {
       prevCatTotals.set(tx.categoryId, (prevCatTotals.get(tx.categoryId) ?? 0) + tx.amountCents);
     }
   }
 
   const topExpensesMonth = transactions
-    .filter((t) => t.type === 'expense' && t.date.startsWith(selectedKey))
+    .filter((t) => !t.isInvoicePayment && t.type === 'expense' && t.date.startsWith(selectedKey))
     .sort((a, b) => b.amountCents - a.amountCents)
     .slice(0, 8)
     .map((t) => ({
@@ -250,6 +826,17 @@ export function buildFinancialContextForAI(
       valor: formatCurrencyBRL(t.amountCents),
       data: formatDateBR(t.date),
     }));
+
+  const activeRecurrings = recurringTransactions.filter((r) => r.active);
+  const recurringIncomeTotal = activeRecurrings
+    .filter((r) => r.type === 'income')
+    .reduce((sum, r) => sum + r.amountCents, 0);
+  const recurringExpenseTotal = activeRecurrings
+    .filter((r) => r.type === 'expense')
+    .reduce((sum, r) => sum + r.amountCents, 0);
+  const pendingCurrentMonth = activeRecurrings.filter(
+    (r) => r.lastGeneratedMonth !== currentMonthKey
+  ).length;
 
   return {
     referencia: {
@@ -291,12 +878,79 @@ export function buildFinancialContextForAI(
       saldoAcumulado: formatCurrencyBRL(pt.accumulatedBalanceCents),
     })),
     ultimasMovimentacoes: transactions.slice(0, 10).map((t) => ({
-      tipo: t.type === 'income' ? 'Receita' : 'Despesa',
+      tipo: t.isInvoicePayment
+        ? 'Conciliação de fatura'
+        : t.type === 'income'
+        ? 'Receita'
+        : 'Despesa',
       descricao: t.description,
       categoria: t.categoryName,
       valor: formatCurrencyBRL(t.amountCents),
       data: formatDateBR(t.date),
     })),
+    ...(budgets.length > 0
+      ? {
+          orcamentosMesSelecionado: budgets.map((b) => ({
+            categoria: b.categoryName,
+            limiteMensal: formatCurrencyBRL(b.limitCents),
+            gastoNoMes: formatCurrencyBRL(b.spentCents),
+            utilizadoPct: `${b.percentage.toFixed(1).replace('.', ',')}%`,
+            situacao:
+              b.status === 'exceeded'
+                ? 'Excedido'
+                : b.status === 'warning'
+                ? 'Próximo do limite'
+                : 'Dentro do limite',
+          })),
+        }
+      : {}),
+    ...(activeRecurrings.length > 0
+      ? {
+          recorrenciasAtivas: {
+            receitasFixasMensais: formatCurrencyBRL(recurringIncomeTotal),
+            despesasFixasMensais: formatCurrencyBRL(recurringExpenseTotal),
+            pendentesNoMesAtual: pendingCurrentMonth,
+            itens: activeRecurrings.slice(0, 20).map((r) => ({
+              descricao: r.description,
+              tipo: r.type === 'income' ? 'Receita' : 'Despesa',
+              valor: formatCurrencyBRL(r.amountCents),
+              diaVencimento: r.dayOfMonth,
+              categoria: r.categoryName,
+            })),
+          },
+        }
+      : {}),
+    previsaoFechamentoMes: {
+      receitaProjetada: formatCurrencyBRL(forecast.projectedIncomeCents),
+      despesaProjetada: formatCurrencyBRL(forecast.projectedExpenseCents),
+      resultadoProjetado: formatCurrencyBRL(forecast.projectedResultCents),
+      saldoProjetadoFimMes: formatCurrencyBRL(forecast.projectedEndBalanceCents),
+      parcelasCartaoProximos3Meses: formatCurrencyBRL(forecast.futureCardInstallments3MonthsCents),
+    },
+    ...(goals.length > 0
+      ? {
+          metasFinanceiras: goals.map((g) => {
+            const pct = g.targetCents > 0 ? Math.round((g.currentCents / g.targetCents) * 1000) / 10 : 0;
+            return {
+              titulo: g.title,
+              acumulado: formatCurrencyBRL(g.currentCents),
+              objetivo: formatCurrencyBRL(g.targetCents),
+              progressoPct: `${pct.toFixed(1).replace('.', ',')}%`,
+              prazo: g.deadline ? formatDateBR(g.deadline) : 'Sem prazo definido',
+              situacao: g.status === 'completed' ? 'Concluída' : 'Em andamento',
+            };
+          }),
+        }
+      : {}),
+    ...(alerts.length > 0
+      ? {
+          alertasAtivos: alerts.map((a) => ({
+            severidade: a.severity === 'critical' ? 'Crítico' : a.severity === 'warning' ? 'Atenção' : 'Informativo',
+            titulo: a.title,
+            detalhe: a.detail,
+          })),
+        }
+      : {}),
   };
 }
 

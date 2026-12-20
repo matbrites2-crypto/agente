@@ -15,6 +15,27 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '8mb' }));
+  app.use(
+    (
+      err: { status?: number; type?: string },
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err?.type === 'entity.too.large' || err?.status === 413) {
+        return res.status(413).json({
+          error:
+            'O arquivo enviado excede o limite de tamanho da requisição. Tente enviar um arquivo menor ou dividir em partes.',
+        });
+      }
+      if (err?.type === 'entity.parse.failed' || err?.status === 400) {
+        return res.status(400).json({
+          error: 'Corpo da requisição JSON inválido.',
+        });
+      }
+      return next(err);
+    }
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'nexo-finance-ai' });
@@ -26,8 +47,30 @@ async function startServer() {
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+      plugins: [
+        {
+          name: 'disable-vite-hmr-client-ws',
+          enforce: 'post',
+          transform(code, id) {
+            if (id.includes('vite/dist/client/client.mjs')) {
+              return {
+                code: code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled */'
+                  )
+                  .replace(
+                    'throw new SendBeforeConnectError("send was called before connect")',
+                    'return'
+                  ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {

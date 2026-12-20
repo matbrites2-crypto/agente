@@ -2,10 +2,10 @@ import React from 'react';
 import {
   ArrowLeftRight,
   Bot,
-  CreditCard,
   FileBarChart2,
   LayoutDashboard,
   LogOut,
+  Receipt,
   Tags,
   UserCircle2,
   Users,
@@ -24,7 +24,7 @@ interface SidebarProps {
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'transactions', label: 'Movimentações', icon: ArrowLeftRight },
-  { id: 'cards', label: 'Cartões', icon: CreditCard },
+  { id: 'cards', label: 'Faturas', icon: Receipt },
   { id: 'categories', label: 'Categorias', icon: Tags },
   { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
   { id: 'assistant', label: 'Assistente IA', icon: Bot },
