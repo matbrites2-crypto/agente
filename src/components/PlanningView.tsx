@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   CalendarDays,
@@ -57,11 +57,16 @@ import {
   RecurringTransaction,
   Transaction,
   TransactionType,
+  NetWorthSnapshot,
+  SupportedCurrency,
   Wallet,
   WalletKind,
 } from '../types/finance';
 import { DueCalendarPanel } from './DueCalendarPanel';
 import { InvestmentsPanel } from './InvestmentsPanel';
+import { NetWorthEvolutionCard } from './planning/NetWorthEvolutionCard';
+import { AnnualBudgetMatrixPanel } from './planning/AnnualBudgetMatrixPanel';
+import { convertToBRLCents, DEFAULT_FX_RATES, formatCurrencyByCode, FxRatesMap } from '../lib/fxRates';
 import { useConfirm, useToast } from './AppFeedback';
 
 interface PlanningViewProps {
@@ -72,6 +77,8 @@ interface PlanningViewProps {
   categories: Category[];
   cards?: CreditCard[];
   investments?: InvestmentItem[];
+  netWorthSnapshots?: NetWorthSnapshot[];
+  fxRates?: FxRatesMap;
   recurringTransactions: RecurringTransaction[];
   annualProvisions?: AnnualProvision[];
   selectedMonth: number;
@@ -233,6 +240,8 @@ export function PlanningView({
   categories,
   cards = [],
   investments = [],
+  netWorthSnapshots = [],
+  fxRates = DEFAULT_FX_RATES,
   recurringTransactions,
   annualProvisions = [],
   selectedMonth,
@@ -242,7 +251,7 @@ export function PlanningView({
   const toast = useToast();
   const confirm = useConfirm();
   const [subTab, setSubTab] = useState<
-    'wallets' | 'investments' | 'calendar' | 'debts' | 'provision' | 'heatmap'
+    'wallets' | 'investments' | 'annual' | 'calendar' | 'debts' | 'provision' | 'heatmap'
   >('wallets');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -252,12 +261,33 @@ export function PlanningView({
   const [reserveOnlyLiquid, setReserveOnlyLiquid] = useState(true);
 
   // Wallets state
+  const walletFormRef = useRef<HTMLFormElement | null>(null);
+  const walletNameInputRef = useRef<HTMLInputElement | null>(null);
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [wName, setWName] = useState('');
   const [wKind, setWKind] = useState<WalletKind>('checking');
+  const [wCurrency, setWCurrency] = useState<SupportedCurrency>('BRL');
   const [wBalance, setWBalance] = useState('');
   const [wColor, setWColor] = useState(WALLET_COLORS[0]);
   const [savingWallet, setSavingWallet] = useState(false);
+
+  const focusWalletForm = (resetForNew = false) => {
+    setSubTab('wallets');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (resetForNew) {
+      setEditingWalletId(null);
+      setWName('');
+      setWBalance('');
+      setWKind('checking');
+      setWCurrency('BRL');
+      setWColor(WALLET_COLORS[0]);
+    }
+    requestAnimationFrame(() => {
+      walletFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      walletNameInputRef.current?.focus();
+    });
+  };
 
   // Transfer state
   const [tfFromId, setTfFromId] = useState('');
@@ -305,20 +335,23 @@ export function PlanningView({
   const [savingProvision, setSavingProvision] = useState(false);
   const [migratingProvisions, setMigratingProvisions] = useState(false);
 
-  const netWorthCents = useMemo(() => {
-    const walletsSum = wallets.reduce((sum, w) => sum + w.balanceCents, 0);
-    const debtsSum = debts.reduce((sum, d) => sum + d.balanceCents, 0);
-    return walletsSum - debtsSum;
-  }, [wallets, debts]);
-
   const totalAssetsCents = useMemo(
-    () => wallets.reduce((sum, w) => sum + w.balanceCents, 0),
-    [wallets]
+    () =>
+      wallets.reduce(
+        (sum, w) => sum + convertToBRLCents(w.balanceCents, w.currency, fxRates),
+        0
+      ),
+    [wallets, fxRates]
+  );
+  const totalInvestmentsCents = useMemo(
+    () => investments.reduce((sum, inv) => sum + inv.currentCents, 0),
+    [investments]
   );
   const totalDebtsCents = useMemo(
     () => debts.reduce((sum, d) => sum + d.balanceCents, 0),
     [debts]
   );
+  const netWorthCents = totalAssetsCents + totalInvestmentsCents - totalDebtsCents;
 
   const extraMonthlyCents = useMemo(() => parseBRLInputToCents(extraMonthlyInput) || 0, [extraMonthlyInput]);
   const avalanche = useMemo(
@@ -405,11 +438,15 @@ export function PlanningView({
           Array.from(essentialByMonth.values()).reduce((s, v) => s + v, 0) / activeEssentialMonths
         );
 
-    const savedReserveCents = wallets
+    const savedWalletsCents = wallets
       .filter((w) =>
         reserveOnlyLiquid ? w.kind === 'savings' || w.kind === 'investment' : w.balanceCents > 0
       )
-      .reduce((s, w) => s + Math.max(0, w.balanceCents), 0);
+      .reduce(
+        (s, w) => s + Math.max(0, convertToBRLCents(w.balanceCents, w.currency, fxRates)),
+        0
+      );
+    const savedReserveCents = savedWalletsCents + totalInvestmentsCents;
 
     const targetCents = avgMonthlyEssentialCents * reserveMonths;
     const missingCents = Math.max(0, targetCents - savedReserveCents);
@@ -578,7 +615,7 @@ export function PlanningView({
     setErrorMsg(null);
     setSuccessMsg(null);
     if (!wName.trim()) {
-      setErrorMsg('Informe o nome da carteira ou conta.');
+      setErrorMsg('Informe o nome do banco ou conta.');
       return;
     }
     const cleanBal = wBalance.trim().startsWith('-')
@@ -592,24 +629,27 @@ export function PlanningView({
           name: wName,
           kind: wKind,
           balanceCents: cleanBal,
+          currency: wCurrency,
           color: wColor,
         });
-        setSuccessMsg('Carteira atualizada.');
+        toast.success('Banco atualizado.');
       } else {
         await createWallet(uid, {
           name: wName,
           kind: wKind,
           balanceCents: cleanBal,
+          currency: wCurrency,
           color: wColor,
         });
-        setSuccessMsg('Carteira cadastrada.');
+        toast.success('Banco cadastrado.');
       }
       setEditingWalletId(null);
       setWName('');
       setWBalance('');
       setWKind('checking');
+      setWCurrency('BRL');
     } catch (err) {
-      setErrorMsg(formatUserErrorMessage(err, 'Erro ao salvar carteira.'));
+      toast.error(formatUserErrorMessage(err, 'Erro ao salvar banco.'));
     } finally {
       setSavingWallet(false);
     }
@@ -808,22 +848,33 @@ export function PlanningView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-semibold text-slate-100">Planejamento</h1>
-        <p className="text-sm text-slate-400 mt-0.5">
-          Controle carteiras, patrimônio líquido, quitação de dívidas, provisões anuais e dias de
-          maior gasto
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-semibold text-slate-100">Planejamento</h1>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Controle bancos, patrimônio líquido, quitação de dívidas, provisões anuais e dias de
+            maior gasto
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => focusWalletForm(true)}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Cadastrar banco
+        </button>
       </div>
 
       {/* Sub-navigation */}
       <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg">
         {[
-          { id: 'wallets' as const, label: 'Carteiras & Patrimônio', icon: WalletIcon },
+          { id: 'wallets' as const, label: 'Bancos & Patrimônio', icon: Landmark },
           { id: 'investments' as const, label: `Investimentos (${investments.length})`, icon: TrendingUp },
+          { id: 'annual' as const, label: 'Orçamento Anual', icon: CalendarRange },
           { id: 'calendar' as const, label: 'Calendário', icon: CalendarRange },
           { id: 'debts' as const, label: 'Dívidas & Juros', icon: TrendingDown },
-          { id: 'provision' as const, label: 'Provisão Anual', icon: Landmark },
+          { id: 'provision' as const, label: 'Provisão Anual', icon: WalletIcon },
           { id: 'heatmap' as const, label: 'Mapa de Gastos', icon: CalendarDays },
         ].map((item) => {
           const Icon = item.icon;
@@ -863,11 +914,162 @@ export function PlanningView({
       {/* TAB 1: WALLETS & NET WORTH */}
       {subTab === 'wallets' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Register & Transfer Banks (First) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              ref={walletFormRef}
+              onSubmit={handleSaveWallet}
+              className="lg:col-span-6 bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-blue-400 shrink-0" />
+                <h2 className="font-display text-sm font-semibold text-slate-100">
+                  {editingWalletId ? 'Editar banco' : 'Cadastrar banco'}
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  ref={walletNameInputRef}
+                  type="text"
+                  value={wName}
+                  onChange={(e) => setWName(e.target.value)}
+                  placeholder="Ex.: Nubank, Itaú, Inter, Dinheiro"
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+                />
+                <select
+                  value={wKind}
+                  onChange={(e) => setWKind(e.target.value as WalletKind)}
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100"
+                >
+                  {(Object.keys(WALLET_KIND_LABELS) as WalletKind[]).map((k) => (
+                    <option key={k} value={k}>
+                      {WALLET_KIND_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={wBalance}
+                  onChange={(e) => setWBalance(e.target.value)}
+                  placeholder="Saldo atual (ex.: 1.500,00)"
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100 font-mono-tabular"
+                />
+                <select
+                  value={wCurrency}
+                  onChange={(e) => setWCurrency(e.target.value as SupportedCurrency)}
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100"
+                >
+                  <option value="BRL">Moeda: BRL (R$)</option>
+                  <option value="USD">Moeda: USD (US$)</option>
+                  <option value="EUR">Moeda: EUR (€)</option>
+                </select>
+                <div className="flex items-center gap-2 sm:col-span-2">
+                  {WALLET_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setWColor(c)}
+                      className={`w-6 h-6 rounded-md border-2 cursor-pointer ${
+                        wColor === c ? 'border-white' : 'border-transparent'
+                      }`}
+                      style={{ backgroundColor: c }}
+                      aria-label={`Cor ${c}`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={savingWallet}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {savingWallet ? 'Salvando...' : editingWalletId ? 'Salvar' : 'Cadastrar banco'}
+                </button>
+                {editingWalletId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingWalletId(null);
+                      setWName('');
+                      setWBalance('');
+                    }}
+                    className="px-3 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
+            </form>
+
+            <form
+              onSubmit={handleTransfer}
+              className="lg:col-span-6 bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4"
+            >
+              <h2 className="font-display text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-sky-400" />
+                Transferir entre bancos
+              </h2>
+              <p className="text-xs text-slate-400">
+                Ajusta o saldo dos dois bancos sem contar como receita nem despesa.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <select
+                  value={tfFromId}
+                  onChange={(e) => setTfFromId(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100"
+                >
+                  <option value="">Origem...</option>
+                  {wallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={tfToId}
+                  onChange={(e) => setTfToId(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100"
+                >
+                  <option value="">Destino...</option>
+                  {wallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={tfAmount}
+                  onChange={(e) => setTfAmount(e.target.value)}
+                  placeholder="Valor (R$)"
+                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingTransfer || wallets.length < 2}
+                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
+              >
+                {savingTransfer ? 'Transferindo...' : 'Registrar transferência'}
+              </button>
+            </form>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5">
-              <p className="text-xs text-slate-400">Total em carteiras</p>
+              <p className="text-xs text-slate-400">Bancos (BRL)</p>
               <p className="font-mono-tabular text-2xl font-semibold text-emerald-400 mt-1">
                 {formatCurrencyBRL(totalAssetsCents)}
+              </p>
+            </div>
+            <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5">
+              <p className="text-xs text-slate-400">Investimentos</p>
+              <p className="font-mono-tabular text-2xl font-semibold text-sky-400 mt-1">
+                {formatCurrencyBRL(totalInvestmentsCents)}
               </p>
             </div>
             <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5">
@@ -887,6 +1089,105 @@ export function PlanningView({
               </p>
             </div>
           </div>
+
+          {/* Prominent Banks List */}
+          <div className="bg-[#111827] border border-slate-800/90 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800/80 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-emerald-400 shrink-0" />
+                <h2 className="font-display text-sm font-semibold text-slate-100">
+                  Meus Bancos ({wallets.length})
+                </h2>
+              </div>
+              <span className="text-xs text-slate-400 font-mono-tabular">
+                {formatCurrencyBRL(totalAssetsCents)}
+              </span>
+            </div>
+            <div className="divide-y divide-slate-800/70">
+              {wallets.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-400">
+                  Nenhum banco cadastrado ainda. Adicione seu banco, conta corrente ou poupança
+                  no formulário acima.
+                </div>
+              ) : (
+                wallets.map((w) => (
+                  <div key={w.id} className="px-5 py-4 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-sm shrink-0"
+                        style={{ backgroundColor: w.color }}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-100 truncate">{w.name}</p>
+                        <p className="text-xs text-slate-500">{WALLET_KIND_LABELS[w.kind]}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="text-right">
+                        <span
+                          className={`font-mono-tabular text-sm font-semibold ${
+                            w.balanceCents >= 0 ? 'text-slate-100' : 'text-red-400'
+                          }`}
+                        >
+                          {formatCurrencyByCode(w.balanceCents, w.currency || 'BRL')}
+                        </span>
+                        {w.currency && w.currency !== 'BRL' && (
+                          <p className="text-[11px] font-mono-tabular text-slate-400">
+                            ≈ {formatCurrencyBRL(convertToBRLCents(w.balanceCents, w.currency, fxRates))}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingWalletId(w.id);
+                          setWName(w.name);
+                          setWKind(w.kind);
+                          setWCurrency(w.currency || 'BRL');
+                          setWBalance(formatCentsForInput(w.balanceCents));
+                          setWColor(w.color);
+                          focusWalletForm(false);
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800 cursor-pointer"
+                        aria-label={`Editar ${w.name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Excluir banco',
+                            message: `Excluir "${w.name}"? As movimentações vinculadas serão mantidas.`,
+                            confirmLabel: 'Excluir',
+                            tone: 'danger',
+                          });
+                          if (!ok) return;
+                          deleteWallet(uid, w.id)
+                            .then(() => toast.success(`Banco "${w.name}" excluído.`))
+                            .catch((err) =>
+                              toast.error(formatUserErrorMessage(err, 'Erro ao excluir banco.'))
+                            );
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
+                        aria-label={`Excluir ${w.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <NetWorthEvolutionCard
+            snapshots={netWorthSnapshots}
+            currentWalletsBRLCents={totalAssetsCents}
+            currentInvestmentsCents={totalInvestmentsCents}
+            currentDebtsCents={totalDebtsCents}
+            currentMonthKey={getTodaySaoPauloISO().slice(0, 7)}
+          />
 
           {/* Emergency Reserve Automatic Calculator */}
           <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4">
@@ -926,7 +1227,7 @@ export function PlanningView({
                   onClick={() => setReserveOnlyLiquid((v) => !v)}
                   className="px-2.5 py-1 rounded-lg border border-slate-700 text-[11px] text-slate-300 hover:bg-slate-800 cursor-pointer"
                 >
-                  {reserveOnlyLiquid ? 'Poupança + Invest.' : 'Todas carteiras +'}
+                  {reserveOnlyLiquid ? 'Poupança + Invest.' : 'Todos bancos +'}
                 </button>
               </div>
             </div>
@@ -1093,204 +1394,6 @@ export function PlanningView({
                 </ResponsiveContainer>
               </div>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <form
-              onSubmit={handleSaveWallet}
-              className="lg:col-span-6 bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4"
-            >
-              <h2 className="font-display text-sm font-semibold text-slate-100">
-                {editingWalletId ? 'Editar carteira' : 'Nova carteira ou conta'}
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  value={wName}
-                  onChange={(e) => setWName(e.target.value)}
-                  placeholder="Ex.: Nubank Conta, Dinheiro, VR"
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100"
-                />
-                <select
-                  value={wKind}
-                  onChange={(e) => setWKind(e.target.value as WalletKind)}
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100"
-                >
-                  {(Object.keys(WALLET_KIND_LABELS) as WalletKind[]).map((k) => (
-                    <option key={k} value={k}>
-                      {WALLET_KIND_LABELS[k]}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={wBalance}
-                  onChange={(e) => setWBalance(e.target.value)}
-                  placeholder="Saldo atual (ex.: 1.500,00)"
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-sm text-slate-100 font-mono-tabular"
-                />
-                <div className="flex items-center gap-2">
-                  {WALLET_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setWColor(c)}
-                      className={`w-6 h-6 rounded-md border-2 cursor-pointer ${
-                        wColor === c ? 'border-white' : 'border-transparent'
-                      }`}
-                      style={{ backgroundColor: c }}
-                      aria-label={`Cor ${c}`}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={savingWallet}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {savingWallet ? 'Salvando...' : editingWalletId ? 'Salvar' : 'Adicionar carteira'}
-                </button>
-                {editingWalletId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingWalletId(null);
-                      setWName('');
-                      setWBalance('');
-                    }}
-                    className="px-3 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                )}
-              </div>
-            </form>
-
-            <form
-              onSubmit={handleTransfer}
-              className="lg:col-span-6 bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4"
-            >
-              <h2 className="font-display text-sm font-semibold text-slate-100 flex items-center gap-2">
-                <ArrowRightLeft className="w-4 h-4 text-sky-400" />
-                Transferir entre carteiras
-              </h2>
-              <p className="text-xs text-slate-400">
-                Ajusta o saldo das duas contas sem contar como receita nem despesa.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <select
-                  value={tfFromId}
-                  onChange={(e) => setTfFromId(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100"
-                >
-                  <option value="">Origem...</option>
-                  {wallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={tfToId}
-                  onChange={(e) => setTfToId(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100"
-                >
-                  <option value="">Destino...</option>
-                  {wallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={tfAmount}
-                  onChange={(e) => setTfAmount(e.target.value)}
-                  placeholder="Valor (R$)"
-                  className="px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 text-xs text-slate-100 font-mono-tabular"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={savingTransfer || wallets.length < 2}
-                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-xs font-medium text-white cursor-pointer"
-              >
-                {savingTransfer ? 'Transferindo...' : 'Registrar transferência'}
-              </button>
-            </form>
-          </div>
-
-          <div className="bg-[#111827] border border-slate-800/90 rounded-xl divide-y divide-slate-800/70">
-            {wallets.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-400">
-                Nenhuma carteira cadastrada ainda. Adicione sua conta corrente, poupança ou
-                investimentos acima.
-              </div>
-            ) : (
-              wallets.map((w) => (
-                <div key={w.id} className="px-5 py-4 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className="w-3.5 h-3.5 rounded-sm shrink-0"
-                      style={{ backgroundColor: w.color }}
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-100 truncate">{w.name}</p>
-                      <p className="text-xs text-slate-500">{WALLET_KIND_LABELS[w.kind]}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span
-                      className={`font-mono-tabular text-sm font-semibold ${
-                        w.balanceCents >= 0 ? 'text-slate-100' : 'text-red-400'
-                      }`}
-                    >
-                      {formatCurrencyBRL(w.balanceCents)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingWalletId(w.id);
-                        setWName(w.name);
-                        setWKind(w.kind);
-                        setWBalance(formatCentsForInput(w.balanceCents));
-                        setWColor(w.color);
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800 cursor-pointer"
-                      aria-label={`Editar ${w.name}`}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const ok = await confirm({
-                          title: 'Excluir carteira',
-                          message: `Excluir "${w.name}"? As movimentações vinculadas serão mantidas.`,
-                          confirmLabel: 'Excluir',
-                          tone: 'danger',
-                        });
-                        if (!ok) return;
-                        deleteWallet(uid, w.id)
-                          .then(() => toast.success(`Carteira "${w.name}" excluída.`))
-                          .catch((err) =>
-                            toast.error(formatUserErrorMessage(err, 'Erro ao excluir carteira.'))
-                          );
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
-                      aria-label={`Excluir ${w.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
           </div>
         </div>
       )}
@@ -1544,13 +1647,13 @@ export function PlanningView({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">Debitar carteira</label>
+                        <label className="block text-[11px] text-slate-400 mb-1">Debitar do banco</label>
                         <select
                           value={payWalletId}
                           onChange={(e) => setPayWalletId(e.target.value)}
                           className="w-full px-2.5 py-1.5 rounded-md bg-[#111827] border border-slate-700 text-xs text-slate-100"
                         >
-                          <option value="">Não debitar carteira</option>
+                          <option value="">Não debitar banco</option>
                           {wallets.map((w) => (
                             <option key={w.id} value={w.id}>
                               {w.name}
@@ -1812,7 +1915,23 @@ export function PlanningView({
 
       {/* TAB 5: INVESTMENTS */}
       {subTab === 'investments' && (
-        <InvestmentsPanel uid={uid} investments={investments} />
+        <InvestmentsPanel
+          uid={uid}
+          investments={investments}
+          wallets={wallets}
+          categories={categories}
+        />
+      )}
+
+      {/* TAB: ANNUAL BUDGET MATRIX */}
+      {subTab === 'annual' && (
+        <AnnualBudgetMatrixPanel
+          year={selectedYear}
+          transactions={transactions}
+          categories={categories}
+          recurringTransactions={recurringTransactions}
+          annualProvisions={annualProvisions}
+        />
       )}
 
       {/* TAB 6: UNIFIED DUE CALENDAR */}

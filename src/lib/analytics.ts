@@ -13,12 +13,14 @@ import {
   FinancialAlert,
   FinancialContextForAI,
   FinancialGoal,
+  InvestmentItem,
   MonthForecast,
   MonthlyPoint,
   RecurringTransaction,
   Transaction,
   Wallet,
 } from '../types/finance';
+import { convertToBRLCents, DEFAULT_FX_RATES, FxRatesMap } from './fxRates';
 import {
   formatCurrencyBRL,
   formatDateBR,
@@ -853,7 +855,9 @@ export function buildFinancialContextForAI(
   cards: CreditCard[] = [],
   extra?: {
     wallets?: Wallet[];
+    investments?: InvestmentItem[];
     debts?: DebtItem[];
+    fxRates?: FxRatesMap;
     familySharedGoals?: FamilySharedGoal[];
     familySharedExpenses?: FamilySharedExpense[];
   }
@@ -1039,9 +1043,19 @@ export function buildFinancialContextForAI(
       totalPagosNoMes: formatCurrencyBRL(invoicesSummary.totalMonthPaidCents),
       totalEmAbertoAteOMes: formatCurrencyBRL(invoicesSummary.totalOpenUpToMonthCents),
     },
-    ...(extra?.wallets && extra.wallets.length > 0
+    ...((extra?.wallets && extra.wallets.length > 0) ||
+    (extra?.investments && extra.investments.length > 0) ||
+    (extra?.debts && extra.debts.length > 0)
       ? (() => {
-          const totalWallets = extra.wallets.reduce((s, w) => s + w.balanceCents, 0);
+          const rates = extra.fxRates || DEFAULT_FX_RATES;
+          const totalWallets = (extra.wallets || []).reduce(
+            (s, w) => s + convertToBRLCents(w.balanceCents, w.currency, rates),
+            0
+          );
+          const totalInvestments = (extra.investments || []).reduce(
+            (s, i) => s + i.currentCents,
+            0
+          );
           const totalDebts = (extra.debts || []).reduce((s, d) => s + d.balanceCents, 0);
           const kindLabel: Record<string, string> = {
             checking: 'Conta corrente',
@@ -1053,13 +1067,46 @@ export function buildFinancialContextForAI(
           return {
             carteirasEPatrimonio: {
               totalCarteiras: formatCurrencyBRL(totalWallets),
+              totalInvestimentos: formatCurrencyBRL(totalInvestments),
               totalDividas: formatCurrencyBRL(totalDebts),
-              patrimonioLiquido: formatCurrencyBRL(totalWallets - totalDebts),
-              carteiras: extra.wallets.map((w) => ({
-                nome: w.name,
+              patrimonioLiquido: formatCurrencyBRL(totalWallets + totalInvestments - totalDebts),
+              carteiras: (extra.wallets || []).map((w) => ({
+                nome: w.currency && w.currency !== 'BRL' ? `${w.name} (${w.currency})` : w.name,
                 tipo: kindLabel[w.kind] || w.kind,
-                saldo: formatCurrencyBRL(w.balanceCents),
+                saldo: formatCurrencyBRL(convertToBRLCents(w.balanceCents, w.currency, rates)),
               })),
+            },
+          };
+        })()
+      : {}),
+    ...(extra?.investments && extra.investments.length > 0
+      ? (() => {
+          const totalInvested = extra.investments.reduce((s, i) => s + i.investedCents, 0);
+          const totalCurrent = extra.investments.reduce((s, i) => s + i.currentCents, 0);
+          const gainCents = totalCurrent - totalInvested;
+          const gainPct =
+            totalInvested > 0 ? ((gainCents / totalInvested) * 100).toFixed(2).replace('.', ',') : '0,00';
+          return {
+            investimentosResumo: {
+              totalAplicado: formatCurrencyBRL(totalInvested),
+              valorAtualTotal: formatCurrencyBRL(totalCurrent),
+              lucroPrejuizoTotal: formatCurrencyBRL(gainCents),
+              rentabilidadePct: `${gainPct}%`,
+              quantidadeAtivos: extra.investments.length,
+              ativos: extra.investments.slice(0, 15).map((i) => {
+                const iGain =
+                  i.investedCents > 0
+                    ? (((i.currentCents - i.investedCents) / i.investedCents) * 100)
+                        .toFixed(2)
+                        .replace('.', ',')
+                    : '0,00';
+                return {
+                  nome: i.name,
+                  tipo: i.assetType,
+                  valorAtual: formatCurrencyBRL(i.currentCents),
+                  rentabilidadePct: `${iGain}%`,
+                };
+              }),
             },
           };
         })()

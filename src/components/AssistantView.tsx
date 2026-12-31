@@ -75,12 +75,14 @@ import {
   FamilySharedExpense,
   FamilySharedGoal,
   FinancialGoal,
+  InvestmentItem,
   RecurringTransaction,
   SuggestedTransaction,
   Transaction,
   UserProfile,
   Wallet,
 } from '../types/finance';
+import { FxRatesMap } from '../lib/fxRates';
 
 interface AssistantViewProps {
   user: User;
@@ -89,7 +91,9 @@ interface AssistantViewProps {
   categories: Category[];
   cards: CreditCard[];
   wallets?: Wallet[];
+  investments?: InvestmentItem[];
   debts?: DebtItem[];
+  fxRates?: FxRatesMap;
   recurringTransactions?: RecurringTransaction[];
   goals?: FinancialGoal[];
   categoryRules?: CategoryRule[];
@@ -132,7 +136,9 @@ export function AssistantView({
   categories,
   cards,
   wallets = [],
+  investments = [],
   debts = [],
+  fxRates,
   recurringTransactions = [],
   goals = [],
   categoryRules = [],
@@ -305,7 +311,9 @@ export function AssistantView({
       cards,
       {
         wallets,
+        investments,
         debts,
+        fxRates,
         familySharedGoals,
         familySharedExpenses,
       }
@@ -323,7 +331,9 @@ export function AssistantView({
     goals,
     cards,
     wallets,
+    investments,
     debts,
+    fxRates,
     familySharedGoals,
     familySharedExpenses,
     personalDiagnostic,

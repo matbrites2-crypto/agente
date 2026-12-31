@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, CheckCircle2, Flag, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { useConfirm, useToast } from './AppFeedback';
 import { CATEGORY_COLOR_PRESETS } from '../lib/defaultCategories';
 import {
   formatCentsForInput,
@@ -32,8 +33,9 @@ export function GoalsPanel({ uid, goals, transactions = [] }: GoalsPanelProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const toast = useToast();
+  const confirm = useConfirm();
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [contributingId, setContributingId] = useState<string | null>(null);
   const [customAporte, setCustomAporte] = useState<Record<string, string>>({});
 
@@ -179,15 +181,39 @@ export function GoalsPanel({ uid, goals, transactions = [] }: GoalsPanelProps) {
   };
 
   const handleDelete = async (goal: FinancialGoal) => {
+    const ok = await confirm({
+      title: 'Excluir meta financeira',
+      message: `Deseja excluir a meta "${goal.title}" (${formatCurrencyBRL(goal.targetCents)})?`,
+      confirmLabel: 'Excluir',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setErrorMsg(null);
     setFeedbackMsg(null);
     try {
       await deleteGoal(uid, goal.id);
-      setConfirmDeleteId(null);
       if (editingId === goal.id) resetForm();
+      toast.show(`Meta "${goal.title}" excluída.`, 'info', {
+        actionLabel: 'Desfazer',
+        onAction: async () => {
+          try {
+            await createGoal(uid, {
+              title: goal.title,
+              targetCents: goal.targetCents,
+              currentCents: goal.currentCents,
+              deadline: goal.deadline,
+              color: goal.color,
+            });
+            toast.success('Meta restaurada.');
+          } catch (err) {
+            toast.error(formatUserErrorMessage(err, 'Não foi possível restaurar a meta.'));
+          }
+        },
+      });
     } catch (err) {
-      setErrorMsg(formatUserErrorMessage(err, 'Não foi possível excluir a meta.'));
-      setConfirmDeleteId(null);
+      const msg = formatUserErrorMessage(err, 'Não foi possível excluir a meta.');
+      setErrorMsg(msg);
+      toast.error(msg);
     }
   };
 
@@ -409,43 +435,24 @@ export function GoalsPanel({ uid, goals, transactions = [] }: GoalsPanelProps) {
                     </div>
                   </div>
 
-                  {confirmDeleteId === goal.id ? (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(goal)}
-                        className="text-xs font-medium text-red-400 hover:text-red-300"
-                      >
-                        Confirmar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="text-xs text-slate-400 hover:text-slate-200"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEdit(goal)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
-                        aria-label={`Editar ${goal.title}`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(goal.id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
-                        aria-label={`Excluir ${goal.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => startEdit(goal)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
+                      aria-label={`Editar ${goal.title}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(goal)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                      aria-label={`Excluir ${goal.title}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2">

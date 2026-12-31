@@ -12,14 +12,19 @@ import {
   Pencil,
   Plus,
   Receipt,
+  Repeat,
+  Scale,
   Search,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { useConfirm, useToast } from './AppFeedback';
 import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
 import { CardReceiptLightbox } from './cards/CardReceiptLightbox';
+import { InvoiceReconciliationModal } from './cards/InvoiceReconciliationModal';
+import { SubscriptionsPanel } from './cards/SubscriptionsPanel';
 import { FutureCommitmentsPanel } from './FutureCommitmentsPanel';
 import { computeFutureBillCalendar } from '../lib/financialInsights';
 import {
@@ -136,7 +141,11 @@ export function CardsView({
   onOpenNewTransaction,
   onEditTransaction,
 }: CardsViewProps) {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [selectedCardId, setSelectedCardId] = useState<'all' | string>('all');
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [showSubscriptions, setShowSubscriptions] = useState(false);
   const [periodScope, setPeriodScope] = useState<'all' | 'month'>('all');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -873,18 +882,63 @@ export function CardsView({
   };
 
   const handleDeleteTx = async (txId: string) => {
+    const target = transactions.find((item) => item.id === txId);
     setTxActionError(null);
     setDeletingTx(true);
     try {
       await deleteTransaction(uid, txId);
       setConfirmDeleteTxId(null);
+      if (target) {
+        toast.show(`"${target.description}" excluído.`, 'info', {
+          actionLabel: 'Desfazer',
+          onAction: async () => {
+            try {
+              await createTransaction(uid, {
+                description: target.description,
+                amountCents: target.amountCents,
+                type: target.type,
+                categoryId: target.categoryId,
+                categoryName: target.categoryName,
+                date: target.date,
+                notes: target.notes,
+                cardId: target.cardId,
+                cardName: target.cardName,
+                installmentGroupId: target.installmentGroupId,
+                installmentNumber: target.installmentNumber,
+                installmentTotal: target.installmentTotal,
+                isBoleto: target.isBoleto,
+                boletoPaid: target.boletoPaid,
+                spendingGroup: target.spendingGroup,
+              });
+              toast.success('Lançamento restaurado.');
+            } catch (err) {
+              toast.error(formatUserErrorMessage(err, 'Não foi possível restaurar o lançamento.'));
+            }
+          },
+        });
+      }
     } catch (err) {
-      setTxActionError(
-        formatUserErrorMessage(err, 'Não foi possível excluir o gasto do cartão.')
-      );
+      const msg = formatUserErrorMessage(err, 'Não foi possível excluir o gasto do cartão.');
+      setTxActionError(msg);
+      toast.error(msg);
     } finally {
       setDeletingTx(false);
     }
+  };
+
+  const handleRequestDeleteTx = async (tx: Transaction) => {
+    if (tx.installmentGroupId) {
+      setConfirmDeleteTxId(tx.id);
+      return;
+    }
+    const ok = await confirm({
+      title: 'Excluir lançamento',
+      message: `Deseja remover "${tx.description}" (${formatCurrencyBRL(tx.amountCents)})?`,
+      confirmLabel: 'Excluir',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await handleDeleteTx(tx.id);
   };
 
   const handleDeleteInstallmentSeries = async (groupId: string) => {
@@ -1810,6 +1864,30 @@ export function CardsView({
 
           <button
             type="button"
+            onClick={() => setShowSubscriptions((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+              showSubscriptions
+                ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                : 'border-slate-700 hover:bg-slate-800 text-slate-200'
+            }`}
+          >
+            <Repeat className="w-3.5 h-3.5" />
+            Assinaturas
+          </button>
+
+          {selectedCard && (
+            <button
+              type="button"
+              onClick={() => setReconcileOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+            >
+              <Scale className="w-3.5 h-3.5" />
+              Conciliar fatura
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => setInvoiceOpen((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
               invoiceOpen || attachments.length > 0 || showDetectedCardBox
@@ -1862,6 +1940,13 @@ export function CardsView({
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{linkFeedback}</span>
         </div>
+      )}
+
+      {showSubscriptions && (
+        <SubscriptionsPanel
+          uid={uid}
+          recurringTransactions={recurringTransactions}
+        />
       )}
 
       {/* Pull Existing Expenses from Movimentações (e.g. PDFs already imported) */}
@@ -3691,7 +3776,7 @@ export function CardsView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteTxId(tx.id)}
+                              onClick={() => void handleRequestDeleteTx(tx)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
                               aria-label="Excluir lançamento"
                             >
@@ -3714,6 +3799,18 @@ export function CardsView({
         transaction={receiptPreviewTx}
         onClose={() => setReceiptPreviewTx(null)}
       />
+
+      {selectedCard && (
+        <InvoiceReconciliationModal
+          open={reconcileOpen}
+          onClose={() => setReconcileOpen(false)}
+          uid={uid}
+          card={selectedCard}
+          monthKey={referenceMonthKey}
+          cardTransactions={allCardExpenses}
+          categories={categories}
+        />
+      )}
     </div>
   );
 }

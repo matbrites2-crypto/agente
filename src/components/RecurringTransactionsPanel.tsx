@@ -13,11 +13,14 @@ import {
 import {
   formatCentsForInput,
   formatCurrencyBRL,
+  formatDateBR,
   formatUserErrorMessage,
   getCurrentMonthYearSaoPaulo,
   getFullMonthLabel,
+  getTodaySaoPauloISO,
   parseBRLInputToCents,
 } from '../lib/formatters';
+import { isRecurringEnded } from '../lib/subscriptions';
 import {
   createRecurringTransaction,
   deleteRecurringTransaction,
@@ -31,7 +34,9 @@ import {
   RecurringFrequency,
   RecurringTransaction,
   TransactionType,
+  Wallet,
 } from '../types/finance';
+import { useConfirm, useToast } from './AppFeedback';
 
 const MONTH_NAMES = [
   'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
@@ -50,6 +55,7 @@ interface RecurringTransactionsPanelProps {
   recurringTransactions: RecurringTransaction[];
   categories: Category[];
   cards: CreditCard[];
+  wallets?: Wallet[];
 }
 
 export function RecurringTransactionsPanel({
@@ -57,8 +63,12 @@ export function RecurringTransactionsPanel({
   recurringTransactions,
   categories,
   cards,
+  wallets = [],
 }: RecurringTransactionsPanelProps) {
+  const toast = useToast();
+  const confirm = useConfirm();
   const currentPeriod = getCurrentMonthYearSaoPaulo();
+  const todayISO = getTodaySaoPauloISO();
   const currentMonthKey = `${currentPeriod.year}-${String(currentPeriod.month).padStart(2, '0')}`;
   const currentMonthLabel = getFullMonthLabel(currentPeriod.year, currentPeriod.month);
 
@@ -68,16 +78,18 @@ export function RecurringTransactionsPanel({
   const [type, setType] = useState<TransactionType>('expense');
   const [categoryId, setCategoryId] = useState('');
   const [cardId, setCardId] = useState('');
+  const [walletId, setWalletId] = useState('');
   const [dayOfMonth, setDayOfMonth] = useState('5');
   const [frequency, setFrequency] = useState<RecurringFrequency>('monthly');
   const [targetMonth, setTargetMonth] = useState('1');
+  const [endDate, setEndDate] = useState('');
+  const [annualAdjustmentPct, setAnnualAdjustmentPct] = useState('');
   const [notes, setNotes] = useState('');
   const [active, setActive] = useState(true);
 
   const [saving, setSaving] = useState(false);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [postingAll, setPostingAll] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
@@ -125,9 +137,12 @@ export function RecurringTransactionsPanel({
     setType('expense');
     setCategoryId('');
     setCardId('');
+    setWalletId('');
     setDayOfMonth('5');
     setFrequency('monthly');
     setTargetMonth('1');
+    setEndDate('');
+    setAnnualAdjustmentPct('');
     setNotes('');
     setActive(true);
     setErrorMsg(null);
@@ -142,9 +157,16 @@ export function RecurringTransactionsPanel({
     setCardId(
       item.type === 'expense' ? item.cardId || (item.isBoleto ? '__boleto__' : '') : ''
     );
+    setWalletId(item.walletId || '');
     setDayOfMonth(String(item.dayOfMonth));
     setFrequency(item.frequency || 'monthly');
     setTargetMonth(String(item.targetMonth && item.targetMonth >= 1 ? item.targetMonth : 1));
+    setEndDate(item.endDate || '');
+    setAnnualAdjustmentPct(
+      item.annualAdjustmentPct && item.annualAdjustmentPct > 0
+        ? String(item.annualAdjustmentPct)
+        : ''
+    );
     setNotes(item.notes || '');
     setActive(item.active);
     setErrorMsg(null);
@@ -185,6 +207,11 @@ export function RecurringTransactionsPanel({
       type === 'expense' && cardId && cardId !== '__boleto__'
         ? cards.find((c) => c.id === cardId)
         : undefined;
+    const matchedWallet =
+      !matchedCard && walletId ? wallets.find((w) => w.id === walletId) : undefined;
+    const parsedAdjustment = annualAdjustmentPct.trim()
+      ? Math.max(0, Math.min(100, Number(annualAdjustmentPct.replace(',', '.')) || 0))
+      : 0;
 
     setSaving(true);
     try {
@@ -197,14 +224,18 @@ export function RecurringTransactionsPanel({
           categoryName: cat.name,
           cardId: matchedCard?.id || '',
           cardName: matchedCard?.name || '',
+          walletId: matchedWallet?.id || '',
+          walletName: matchedWallet?.name || '',
           isBoleto: isBoletoSelected,
           dayOfMonth: parsedDay,
           frequency,
           targetMonth: frequency === 'yearly' ? Number(targetMonth) || 1 : 0,
+          endDate: endDate.trim(),
+          annualAdjustmentPct: parsedAdjustment,
           active,
           notes: notes.trim(),
         });
-        setFeedbackMsg(`Recorrência "${cleanDesc}" atualizada com sucesso.`);
+        toast.success(`Recorrência "${cleanDesc}" atualizada.`);
       } else {
         await createRecurringTransaction(uid, {
           description: cleanDesc,
@@ -214,18 +245,22 @@ export function RecurringTransactionsPanel({
           categoryName: cat.name,
           cardId: matchedCard?.id || '',
           cardName: matchedCard?.name || '',
+          walletId: matchedWallet?.id || '',
+          walletName: matchedWallet?.name || '',
           isBoleto: isBoletoSelected,
           dayOfMonth: parsedDay,
           frequency,
           targetMonth: frequency === 'yearly' ? Number(targetMonth) || 1 : 0,
+          endDate: endDate.trim(),
+          annualAdjustmentPct: parsedAdjustment,
           active: true,
           notes: notes.trim(),
         });
-        setFeedbackMsg(`Recorrência "${cleanDesc}" cadastrada com sucesso.`);
+        toast.success(`Recorrência "${cleanDesc}" cadastrada.`);
       }
       resetForm();
     } catch (err) {
-      setErrorMsg(formatUserErrorMessage(err, 'Erro ao salvar recorrência.'));
+      toast.error(formatUserErrorMessage(err, 'Erro ao salvar recorrência.'));
     } finally {
       setSaving(false);
     }
@@ -289,15 +324,19 @@ export function RecurringTransactionsPanel({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    setErrorMsg(null);
-    setFeedbackMsg(null);
+  const handleDelete = async (item: RecurringTransaction) => {
+    const ok = await confirm({
+      title: 'Excluir recorrência',
+      message: `Deseja excluir permanentemente "${item.description}"?`,
+      confirmLabel: 'Excluir',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
-      await deleteRecurringTransaction(uid, id);
-      setConfirmDeleteId(null);
+      await deleteRecurringTransaction(uid, item.id);
+      toast.success('Recorrência excluída.');
     } catch (err) {
-      setErrorMsg(formatUserErrorMessage(err, 'Erro ao excluir recorrência.'));
-      setConfirmDeleteId(null);
+      toast.error(formatUserErrorMessage(err, 'Erro ao excluir recorrência.'));
     }
   };
 
@@ -522,6 +561,52 @@ export function RecurringTransactionsPanel({
             />
           </div>
 
+          {wallets.length > 0 && (!cardId || cardId === '__boleto__' || type === 'income') && (
+            <div className="md:col-span-4">
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Banco vinculado (opcional)
+              </label>
+              <select
+                value={walletId}
+                onChange={(e) => setWalletId(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+              >
+                <option value="">Nenhum banco</option>
+                {wallets.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Data fim (opcional)
+            </label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Reajuste anual % (opcional)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={annualAdjustmentPct}
+              onChange={(e) => setAnnualAdjustmentPct(e.target.value)}
+              placeholder="Ex.: 5,5"
+              className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100 font-mono-tabular"
+            />
+          </div>
+
           <div className="md:col-span-2">
             <button
               type="submit"
@@ -575,6 +660,7 @@ export function RecurringTransactionsPanel({
               <tbody className="divide-y divide-slate-800/60 text-sm">
                 {recurringTransactions.map((item) => {
                   const alreadyPosted = item.lastGeneratedMonth === currentMonthKey;
+                  const ended = isRecurringEnded(item, todayISO);
                   const resolvedCard =
                     (item.cardId && cardNameMap.get(item.cardId)) || item.cardName || '';
 
@@ -582,7 +668,7 @@ export function RecurringTransactionsPanel({
                     <tr
                       key={item.id}
                       className={`hover:bg-slate-800/30 transition-colors ${
-                        !item.active ? 'opacity-60' : ''
+                        !item.active || ended ? 'opacity-60' : ''
                       }`}
                     >
                       <td className="py-3 px-5 font-mono-tabular text-xs text-slate-300 whitespace-nowrap">
@@ -596,9 +682,19 @@ export function RecurringTransactionsPanel({
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-medium text-slate-200">{item.description}</p>
-                        {item.notes && (
-                          <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">{item.notes}</p>
-                        )}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                          {item.notes && <span className="line-clamp-1">{item.notes}</span>}
+                          {item.endDate && (
+                            <span className={ended ? 'text-rose-400' : 'text-slate-400'}>
+                              {ended ? 'Encerrada em' : 'Até'} {formatDateBR(item.endDate)}
+                            </span>
+                          )}
+                          {item.annualAdjustmentPct && item.annualAdjustmentPct > 0 ? (
+                            <span className="text-amber-400">
+                              Reajuste {item.annualAdjustmentPct}% a.a.
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
                         {item.type === 'income' ? 'Receita' : 'Despesa'} · {item.categoryName}
@@ -606,10 +702,14 @@ export function RecurringTransactionsPanel({
                           ? ` · ${resolvedCard}`
                           : item.type === 'expense' && item.isBoleto
                           ? ' · Boleto (Faturas)'
+                          : item.walletName
+                          ? ` · ${item.walletName}`
                           : ''}
                       </td>
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
-                        {!item.active ? (
+                        {ended ? (
+                          <span className="text-rose-400 font-medium">Encerrada</span>
+                        ) : !item.active ? (
                           <span className="text-slate-500">Pausada</span>
                         ) : alreadyPosted ? (
                           <span className="text-emerald-400 font-medium">Lançada no mês</span>
@@ -625,66 +725,47 @@ export function RecurringTransactionsPanel({
                         {item.type === 'income' ? '+' : '-'} {formatCurrencyBRL(item.amountCents)}
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap">
-                        {confirmDeleteId === item.id ? (
-                          <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1.5">
+                          {item.active && !alreadyPosted && (
                             <button
                               type="button"
-                              onClick={() => handleDelete(item.id)}
-                              className="text-xs font-medium text-red-400 hover:text-red-300"
+                              disabled={postingId === item.id || postingAll}
+                              onClick={() => handlePostSingle(item)}
+                              className="px-2.5 py-1 rounded-md border border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 disabled:opacity-50 text-xs font-medium text-blue-300 whitespace-nowrap"
                             >
-                              Confirmar
+                              {postingId === item.id ? 'Lançando...' : 'Lançar mês'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="text-xs text-slate-400 hover:text-slate-200"
-                            >
-                              Cancelar
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5">
-                            {item.active && !alreadyPosted && (
-                              <button
-                                type="button"
-                                disabled={postingId === item.id || postingAll}
-                                onClick={() => handlePostSingle(item)}
-                                className="px-2.5 py-1 rounded-md border border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 disabled:opacity-50 text-xs font-medium text-blue-300 whitespace-nowrap"
-                              >
-                                {postingId === item.id ? 'Lançando...' : 'Lançar mês'}
-                              </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(item)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                            aria-label={item.active ? 'Pausar recorrência' : 'Ativar recorrência'}
+                            title={item.active ? 'Pausar recorrência' : 'Ativar recorrência'}
+                          >
+                            {item.active ? (
+                              <PauseCircle className="w-3.5 h-3.5" />
+                            ) : (
+                              <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleToggleActive(item)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-                              aria-label={item.active ? 'Pausar recorrência' : 'Ativar recorrência'}
-                              title={item.active ? 'Pausar recorrência' : 'Ativar recorrência'}
-                            >
-                              {item.active ? (
-                                <PauseCircle className="w-3.5 h-3.5" />
-                              ) : (
-                                <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => startEdit(item)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
-                              aria-label="Editar recorrência"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
-                              aria-label="Excluir recorrência"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEdit(item)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
+                            aria-label="Editar recorrência"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(item)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                            aria-label="Excluir recorrência"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

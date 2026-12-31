@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Flag, Pencil, Plus, Sparkles, Target, Trash2, X } from 'lucide-react';
+import { useConfirm, useToast } from './AppFeedback';
 import { GoalsPanel } from './GoalsPanel';
 import { CATEGORY_COLOR_PRESETS } from '../lib/defaultCategories';
 import {
@@ -67,8 +68,9 @@ export function CategoriesView({
   const [spendingGroup, setSpendingGroup] = useState<SpendingGroupPreference>('auto');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const toast = useToast();
+  const confirm = useConfirm();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Rules Form state
   const [rulePattern, setRulePattern] = useState('');
@@ -227,34 +229,39 @@ export function CategoriesView({
     setErrorMsg(null);
     const usedCount = transactions.filter((t) => t.categoryId === cat.id).length;
     if (usedCount > 0) {
-      setErrorMsg(
-        `A categoria "${cat.name}" possui ${usedCount} movimentação(ões) vinculada(s). Edite essas movimentações para outra categoria antes de excluí-la.`
-      );
-      setConfirmDeleteId(null);
+      const msg = `A categoria "${cat.name}" possui ${usedCount} movimentação(ões) vinculada(s). Edite essas movimentações para outra categoria antes de excluí-la.`;
+      setErrorMsg(msg);
+      toast.error(msg);
       return;
     }
     const usedRecurringCount = recurringTransactions.filter((r) => r.categoryId === cat.id).length;
     if (usedRecurringCount > 0) {
-      setErrorMsg(
-        `A categoria "${cat.name}" possui ${usedRecurringCount} recorrência(s) vinculada(s). Edite ou exclua essas recorrências antes de removê-la.`
-      );
-      setConfirmDeleteId(null);
+      const msg = `A categoria "${cat.name}" possui ${usedRecurringCount} recorrência(s) vinculada(s). Edite ou exclua essas recorrências antes de removê-la.`;
+      setErrorMsg(msg);
+      toast.error(msg);
       return;
     }
     const usedRulesCount = categoryRules.filter((r) => r.categoryId === cat.id).length;
     if (usedRulesCount > 0) {
-      setErrorMsg(
-        `A categoria "${cat.name}" possui ${usedRulesCount} regra(s) automática(s) vinculada(s). Remova ou altere as regras na aba "Regras Automáticas" antes de excluí-la.`
-      );
-      setConfirmDeleteId(null);
+      const msg = `A categoria "${cat.name}" possui ${usedRulesCount} regra(s) automática(s) vinculada(s). Remova ou altere as regras na aba "Regras Automáticas" antes de excluí-la.`;
+      setErrorMsg(msg);
+      toast.error(msg);
       return;
     }
+    const ok = await confirm({
+      title: 'Excluir categoria',
+      message: `Deseja excluir a categoria "${cat.name}"?`,
+      confirmLabel: 'Excluir',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await deleteCategory(uid, cat.id);
-      setConfirmDeleteId(null);
+      toast.success(`Categoria "${cat.name}" removida.`);
     } catch (err) {
-      setErrorMsg(formatUserErrorMessage(err, 'Não foi possível excluir a categoria.'));
-      setConfirmDeleteId(null);
+      const msg = formatUserErrorMessage(err, 'Não foi possível excluir a categoria.');
+      setErrorMsg(msg);
+      toast.error(msg);
     }
   };
 
@@ -380,44 +387,25 @@ export function CategoriesView({
                   </div>
                 </div>
 
-                {confirmDeleteId === cat.id ? (
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(cat)}
-                      className="text-xs font-medium text-red-400 hover:text-red-300"
-                    >
-                      Confirmar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="text-xs text-slate-400 hover:text-slate-200"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => startEdit(cat)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
-                      aria-label={`Editar ${cat.name}`}
-                      title="Editar categoria e orçamento"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(cat.id)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
-                      aria-label={`Excluir ${cat.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(cat)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
+                    aria-label={`Editar ${cat.name}`}
+                    title="Editar categoria e orçamento"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(cat)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                    aria-label={`Excluir ${cat.name}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {limitCents > 0 && (

@@ -178,10 +178,10 @@ export function exportReportToPDF(
       extraCursorY = 14;
     }
     doc.setFontSize(11);
-    doc.text('Carteiras e Contas', 14, extraCursorY + 9);
+    doc.text('Bancos e Contas', 14, extraCursorY + 9);
     autoTable(doc, {
       startY: extraCursorY + 12,
-      head: [['Carteira', 'Tipo', 'Saldo Atual']],
+      head: [['Banco', 'Tipo', 'Saldo Atual']],
       body: extra.wallets.map((w) => [w.name, w.kind, formatCurrencyBRL(w.balanceCents)]),
       styles: { fontSize: 8.5, cellPadding: 2.5 },
       headStyles: { fillColor: [16, 185, 129], textColor: 255 },
@@ -349,12 +349,12 @@ export function exportReportToExcel(
   if (extra?.wallets && extra.wallets.length > 0) {
     const walletsSheet = XLSX.utils.json_to_sheet(
       extra.wallets.map((w) => ({
-        Carteira: w.name,
+        Banco: w.name,
         Tipo: w.kind,
         'Saldo Atual (R$)': w.balanceCents / 100,
       }))
     );
-    XLSX.utils.book_append_sheet(wb, walletsSheet, 'Carteiras');
+    XLSX.utils.book_append_sheet(wb, walletsSheet, 'Bancos');
   }
 
   if (extra?.debts && extra.debts.length > 0) {

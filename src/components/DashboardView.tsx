@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   CreditCard as CreditCardIcon,
   Flag,
+  Landmark,
   Plus,
   Receipt,
   Target,
@@ -60,11 +61,15 @@ import {
   Category,
   ClosingChecklistDoc,
   CreditCard,
+  DebtItem,
   FinancialGoal,
+  InvestmentItem,
   RecurringTransaction,
   Transaction,
   Wallet,
 } from '../types/finance';
+import { BackupReminderBanner } from './BackupReminderBanner';
+import { convertToBRLCents, DEFAULT_FX_RATES, formatCurrencyByCode, FxRatesMap } from '../lib/fxRates';
 
 interface DashboardViewProps {
   uid: string;
@@ -72,6 +77,9 @@ interface DashboardViewProps {
   categories: Category[];
   cards?: CreditCard[];
   wallets?: Wallet[];
+  investments?: InvestmentItem[];
+  debts?: DebtItem[];
+  fxRates?: FxRatesMap;
   goals?: FinancialGoal[];
   recurringTransactions?: RecurringTransaction[];
   closingChecklistDoc?: ClosingChecklistDoc | null;
@@ -85,6 +93,7 @@ interface DashboardViewProps {
   onOpenRecurring?: () => void;
   onOpenGoals?: () => void;
   onAskAssistant?: (prompt: string) => void;
+  onDownloadBackup?: () => void;
 }
 
 function SimpleDelta({
@@ -142,6 +151,9 @@ export function DashboardView({
   categories,
   cards = [],
   wallets = [],
+  investments = [],
+  debts = [],
+  fxRates = DEFAULT_FX_RATES,
   goals = [],
   recurringTransactions = [],
   closingChecklistDoc = null,
@@ -155,6 +167,7 @@ export function DashboardView({
   onOpenRecurring,
   onOpenGoals,
   onAskAssistant,
+  onDownloadBackup,
 }: DashboardViewProps) {
   const [viewMode, setViewMode] = useState<'simple' | 'details'>('simple');
   const [postingRecurring, setPostingRecurring] = useState(false);
@@ -628,6 +641,144 @@ export function DashboardView({
         </div>
       </div>
 
+      {onDownloadBackup && (
+        <BackupReminderBanner uid={uid} onDownloadBackup={onDownloadBackup} />
+      )}
+
+      {(wallets.length > 0 || investments.length > 0 || debts.length > 0) && (() => {
+        const walletsBRL = wallets.reduce(
+          (s, w) => s + convertToBRLCents(w.balanceCents, w.currency, fxRates),
+          0
+        );
+        const investmentsTotal = investments.reduce((s, i) => s + i.currentCents, 0);
+        const debtsTotal = debts.reduce((s, d) => s + d.balanceCents, 0);
+        const netWorth = walletsBRL + investmentsTotal - debtsTotal;
+        return (
+          <button
+            type="button"
+            onClick={() => onNavigateTab('planning')}
+            className="w-full text-left bg-[#111827] border border-slate-800/90 hover:border-slate-700 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors cursor-pointer"
+          >
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                Patrimônio líquido consolidado
+              </p>
+              <p
+                data-nexo-currency="true"
+                className={`text-lg font-semibold font-mono-tabular ${
+                  netWorth >= 0 ? 'text-blue-400' : 'text-rose-400'
+                }`}
+              >
+                {formatCurrencyBRL(netWorth)}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono-tabular">
+              <span className="text-slate-300">
+                Bancos: <strong className="text-emerald-400">{formatCurrencyBRL(walletsBRL)}</strong>
+              </span>
+              <span className="text-slate-300">
+                Investimentos:{' '}
+                <strong className="text-sky-400">{formatCurrencyBRL(investmentsTotal)}</strong>
+              </span>
+              {debtsTotal > 0 && (
+                <span className="text-slate-300">
+                  Dívidas: <strong className="text-rose-400">-{formatCurrencyBRL(debtsTotal)}</strong>
+                </span>
+              )}
+              <ArrowRight className="w-4 h-4 text-slate-500" />
+            </div>
+          </button>
+        );
+      })()}
+
+      {/* Prominent Banks Overview */}
+      {(() => {
+        const totalBanksBRL = wallets.reduce(
+          (s, w) => s + convertToBRLCents(w.balanceCents, w.currency, fxRates),
+          0
+        );
+        return (
+          <section className="bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Landmark className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-100">
+                    Meus Bancos
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {wallets.length > 0 ? (
+                      <>
+                        {wallets.length} {wallets.length === 1 ? 'banco cadastrado' : 'bancos cadastrados'}
+                        {' · '}
+                        Saldo total{' '}
+                        <span
+                          data-nexo-currency="true"
+                          className={`font-mono-tabular font-semibold ${
+                            totalBanksBRL >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatCurrencyBRL(totalBanksBRL)}
+                        </span>
+                      </>
+                    ) : (
+                      'Cadastre seus bancos e contas para acompanhar saldos e movimentações.'
+                    )}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('planning')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {wallets.length > 0 ? 'Gerenciar bancos' : 'Adicionar banco'}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {wallets.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {wallets.map((w) => {
+                  const brlCents = convertToBRLCents(w.balanceCents, w.currency, fxRates);
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => onNavigateTab('planning')}
+                      className="text-left rounded-lg border border-slate-800 bg-[#0B1120] hover:border-slate-700 px-3.5 py-3 transition-colors cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ backgroundColor: w.color }}
+                        />
+                        <span className="text-xs font-medium text-slate-200 truncate">
+                          {w.name}
+                        </span>
+                      </div>
+                      <p
+                        data-nexo-currency="true"
+                        className={`font-mono-tabular text-base font-semibold ${
+                          w.balanceCents >= 0 ? 'text-slate-100' : 'text-rose-400'
+                        }`}
+                      >
+                        {formatCurrencyByCode(w.balanceCents, w.currency || 'BRL')}
+                      </p>
+                      {w.currency && w.currency !== 'BRL' && (
+                        <p className="text-[11px] font-mono-tabular text-slate-400">
+                          ≈ {formatCurrencyBRL(brlCents)}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       {/* First-steps Onboarding Checklist (dismissible, only when incomplete) */}
       {(() => {
         if (onboardingDismissed) return null;
@@ -694,7 +845,7 @@ export function DashboardView({
                 }`}
               >
                 <p className="text-xs font-medium">
-                  {hasWallet ? '✓ Carteira criada' : '2. Cadastrar uma carteira'}
+                  {hasWallet ? '✓ Banco criado' : '2. Cadastrar um banco'}
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {hasWallet ? 'Saldo acompanhado' : 'Acompanhe contas e patrimônio'}

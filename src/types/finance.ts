@@ -99,9 +99,13 @@ export interface RecurringTransaction {
   cardId?: string;
   cardName?: string;
   isBoleto?: boolean;
+  walletId?: string;
+  walletName?: string;
   dayOfMonth: number; // 1..31
   frequency?: RecurringFrequency;
   targetMonth?: number; // 1..12 for yearly items (0 when unused)
+  endDate?: string; // '' or YYYY-MM-DD
+  annualAdjustmentPct?: number; // 0..100
   active: boolean;
   lastGeneratedMonth: string; // '' or 'YYYY-MM'
   notes?: string;
@@ -115,8 +119,19 @@ export interface Wallet {
   name: string;
   kind: WalletKind;
   balanceCents: number;
+  currency?: SupportedCurrency;
   color: string;
   createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface NetWorthSnapshot {
+  uid: string;
+  monthKey: string; // YYYY-MM
+  walletsCents: number;
+  investmentsCents: number;
+  debtsCents: number;
+  netWorthCents: number;
   updatedAt?: unknown;
 }
 
@@ -360,8 +375,20 @@ export interface FamilySharedExpense {
   paidByName: string;
   date: string; // YYYY-MM-DD
   settled: boolean;
+  settlementNote?: string;
+  settledAtDate?: string; // '' or YYYY-MM-DD
   splitMode?: 'equal' | 'proportional';
   participantUids?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyCategoryBudget {
+  id: string;
+  familyId: string;
+  categoryName: string;
+  monthlyLimitCents: number;
+  createdByUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -573,12 +600,26 @@ export interface FinancialContextForAI {
   };
   carteirasEPatrimonio?: {
     totalCarteiras: string;
+    totalInvestimentos?: string;
     totalDividas: string;
     patrimonioLiquido: string;
     carteiras: Array<{
       nome: string;
       tipo: string;
       saldo: string;
+    }>;
+  };
+  investimentosResumo?: {
+    totalAplicado: string;
+    valorAtualTotal: string;
+    lucroPrejuizoTotal: string;
+    rentabilidadePct: string;
+    quantidadeAtivos: number;
+    ativos: Array<{
+      nome: string;
+      tipo: string;
+      valorAtual: string;
+      rentabilidadePct: string;
     }>;
   };
   dividasEFinanciamentos?: {

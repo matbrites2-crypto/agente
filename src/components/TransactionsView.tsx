@@ -18,6 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { useConfirm, useToast } from './AppFeedback';
 import { RecurringTransactionsPanel } from './RecurringTransactionsPanel';
 import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
 import { BankImportModal } from './BankImportModal';
@@ -119,9 +120,13 @@ export function TransactionsView({
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const toast = useToast();
+  const confirm = useConfirm();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
 
   // Saved filter presets (localStorage)
   const presetsKey = `nexo_filter_presets_${uid}`;
@@ -264,6 +269,13 @@ export function TransactionsView({
       return true;
     });
   }, [activeTransactions, search, typeFilter, categoryFilter, cardFilter, walletFilter, tagFilter, startDate, endDate, cardNameMap]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRows = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize]
+  );
 
   const savePresetsList = (next: SavedFilterPreset[]) => {
     setSavedPresets(next);
@@ -755,12 +767,27 @@ export function TransactionsView({
         });
       }
     } catch (err) {
-      setDeleteError(
-        formatUserErrorMessage(err, 'Não foi possível excluir a movimentação.')
-      );
+      const msg = formatUserErrorMessage(err, 'Não foi possível excluir a movimentação.');
+      setDeleteError(msg);
+      toast.error(msg);
     } finally {
       setDeleting(false);
     }
+  };
+
+  const handleRequestDelete = async (tx: Transaction) => {
+    if (tx.installmentGroupId) {
+      setConfirmDeleteId(tx.id);
+      return;
+    }
+    const ok = await confirm({
+      title: 'Excluir movimentação',
+      message: `Deseja remover "${tx.description}" (${formatCurrencyBRL(tx.amountCents)})?`,
+      confirmLabel: 'Excluir',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await handleConfirmDelete(tx, false);
   };
 
   const handleFilesAdded = async (fileList: FileList | null) => {
@@ -1177,6 +1204,7 @@ export function TransactionsView({
           recurringTransactions={recurringTransactions}
           categories={categories}
           cards={cards}
+          wallets={wallets}
         />
       ) : (
         <>
@@ -1582,16 +1610,16 @@ export function TransactionsView({
 
             {wallets.length > 0 && (
               <select
-                aria-label="Filtrar por carteira"
+                aria-label="Filtrar por banco"
                 value={walletFilter}
                 onChange={(e) => setWalletFilter(e.target.value)}
                 className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
               >
-                <option value="all">Todas as carteiras</option>
-                <option value="none">Sem carteira</option>
+                <option value="all">Todos os bancos</option>
+                <option value="none">Sem banco</option>
                 {wallets.map((w) => (
                   <option key={w.id} value={w.id}>
-                    Carteira: {w.name}
+                    Banco: {w.name}
                   </option>
                 ))}
               </select>
@@ -1955,7 +1983,7 @@ export function TransactionsView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-sm">
-                {filtered.map((tx) => (
+                {paginatedRows.map((tx) => (
                   <tr key={tx.id} className="hover:bg-slate-800/30 transition-colors">
                     <td className="py-3 pl-5 pr-2">
                       <input
@@ -1999,7 +2027,9 @@ export function TransactionsView({
                           ? cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'
                           : isBoletoTransaction(tx)
                           ? `Boleto (${tx.boletoPaid ? 'Pago' : 'Em aberto'})`
-                          : tx.walletName || 'Conta / Pix'}
+                          : tx.walletName
+                          ? `Banco: ${tx.walletName}`
+                          : 'Conta / Pix'}
                         {tx.originalCurrency && tx.originalCurrency !== 'BRL' && tx.originalAmountCents
                           ? ` · Original: ${tx.originalCurrency} ${(tx.originalAmountCents / 100).toFixed(2).replace('.', ',')}`
                           : ''}
@@ -2112,7 +2142,7 @@ export function TransactionsView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(tx.id)}
+                            onClick={() => void handleRequestDelete(tx)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
                             aria-label="Excluir movimentação"
                           >
@@ -2125,6 +2155,52 @@ export function TransactionsView({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {filtered.length > 0 && (
+          <div className="px-5 py-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+            <div className="flex items-center gap-2 font-mono-tabular">
+              <span>
+                Mostrando {(safePage - 1) * pageSize + 1}–
+                {Math.min(safePage * pageSize, filtered.length)} de {filtered.length}
+              </span>
+              <select
+                aria-label="Itens por página"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="px-2 py-1 rounded-md bg-[#0B1120] border border-slate-800 text-xs text-slate-200"
+              >
+                <option value={50}>50 / pág</option>
+                <option value={100}>100 / pág</option>
+                <option value={200}>200 / pág</option>
+              </select>
+            </div>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-md border border-slate-700 hover:bg-slate-800 disabled:opacity-40 text-slate-200 cursor-pointer"
+                >
+                  Anterior
+                </button>
+                <span className="font-mono-tabular text-slate-300">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 rounded-md border border-slate-700 hover:bg-slate-800 disabled:opacity-40 text-slate-200 cursor-pointer"
+                >
+                  Próxima
+                </button>
+              </div>
+            )}
           </div>
         )}
         {transactions.length >= 500 && hasMoreHistory && (

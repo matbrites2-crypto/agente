@@ -41,12 +41,14 @@ import {
   leaveFamilyGroup,
   regenerateFamilyInviteCode,
   removeMemberFromFamily,
+  subscribeFamilyCategoryBudgets,
   subscribeFamilyGoalContributions,
   toggleFamilySharedExpenseSettled,
   toggleMemberShareSummary,
 } from '../services/familyService';
 import {
   AppTab,
+  FamilyCategoryBudget,
   FamilyGoalContribution,
   FamilyGroup,
   FamilyMember,
@@ -56,6 +58,7 @@ import {
   UserProfile,
 } from '../types/finance';
 import { useConfirm, useToast } from './AppFeedback';
+import { FamilyBudgetsAndExport } from './family/FamilyBudgetsAndExport';
 
 interface FamilyViewProps {
   user: User;
@@ -228,6 +231,17 @@ export function FamilyView({
   const [expPaidByUid, setExpPaidByUid] = useState(user.uid);
   const [expDate, setExpDate] = useState(getTodaySaoPauloISO());
   const [expSplitMode, setExpSplitMode] = useState<'equal' | 'proportional'>('equal');
+  const [categoryBudgets, setCategoryBudgets] = useState<FamilyCategoryBudget[]>([]);
+  const [settlingExpenseId, setSettlingExpenseId] = useState<string | null>(null);
+  const [settlementNoteInput, setSettlementNoteInput] = useState('');
+
+  useEffect(() => {
+    if (!family?.familyId) {
+      setCategoryBudgets([]);
+      return;
+    }
+    return subscribeFamilyCategoryBudgets(family.familyId, setCategoryBudgets);
+  }, [family?.familyId]);
   const [expParticipants, setExpParticipants] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -591,12 +605,21 @@ export function FamilyView({
     }
   };
 
-  const handleToggleSettled = async (exp: FamilySharedExpense) => {
+  const handleToggleSettled = async (exp: FamilySharedExpense, note?: string) => {
     if (!family) return;
     setBusy(true);
     setFeedback(null);
     try {
-      await toggleFamilySharedExpenseSettled(family.familyId, exp.id, !exp.settled);
+      const nextSettled = !exp.settled;
+      await toggleFamilySharedExpenseSettled(
+        family.familyId,
+        exp.id,
+        nextSettled,
+        nextSettled ? note || '' : '',
+        nextSettled ? getTodaySaoPauloISO() : ''
+      );
+      setSettlingExpenseId(null);
+      setSettlementNoteInput('');
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -1232,52 +1255,87 @@ export function FamilyView({
                   return (
                     <div
                       key={exp.id}
-                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#0B1120]"
+                      className="px-4 py-3 bg-[#0B1120] space-y-2"
                     >
-                      <div className="flex items-start gap-3 min-w-0">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleToggleSettled(exp)}
-                          aria-label="Marcar conta como acertada"
-                          className="mt-0.5 text-slate-400 hover:text-emerald-400 shrink-0"
-                        >
-                          <Circle className="w-4 h-4" />
-                        </button>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium truncate text-slate-200">
-                            {exp.description}
-                          </p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            Pago por {exp.paidByName} · {formatDateBR(exp.date)} ·{' '}
-                            {exp.splitMode === 'proportional' ? 'Proporcional' : 'Igual'}
-                            {partLabel}
-                          </p>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleToggleSettled(exp)}
+                            aria-label="Marcar conta como acertada"
+                            className="mt-0.5 text-slate-400 hover:text-emerald-400 shrink-0"
+                          >
+                            <Circle className="w-4 h-4" />
+                          </button>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium truncate text-slate-200">
+                              {exp.description}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              Pago por {exp.paidByName} · {formatDateBR(exp.date)} ·{' '}
+                              {exp.splitMode === 'proportional' ? 'Proporcional' : 'Igual'}
+                              {partLabel}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+                          <span className="font-mono-tabular text-sm font-semibold text-slate-100">
+                            {formatCurrencyBRL(exp.amountCents)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setSettlingExpenseId(settlingExpenseId === exp.id ? null : exp.id);
+                              setSettlementNoteInput('');
+                            }}
+                            className="text-[11px] text-slate-400 hover:text-emerald-300 whitespace-nowrap"
+                          >
+                            Acertar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleDeleteExpense(exp.id)}
+                            aria-label={`Excluir ${exp.description}`}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800/80"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                        <span className="font-mono-tabular text-sm font-semibold text-slate-100">
-                          {formatCurrencyBRL(exp.amountCents)}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleToggleSettled(exp)}
-                          className="text-[11px] text-slate-400 hover:text-emerald-300 whitespace-nowrap"
-                        >
-                          Acertar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleDeleteExpense(exp.id)}
-                          aria-label={`Excluir ${exp.description}`}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800/80"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {settlingExpenseId === exp.id && (
+                        <div className="flex flex-wrap items-center gap-2 pl-7 pt-1">
+                          <input
+                            type="text"
+                            value={settlementNoteInput}
+                            onChange={(e) => setSettlementNoteInput(e.target.value)}
+                            maxLength={180}
+                            placeholder="Observação do acerto (ex.: Pix enviado)"
+                            className="flex-1 min-w-[200px] h-8 px-3 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleToggleSettled(exp, settlementNoteInput)}
+                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                          >
+                            Confirmar acerto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettlingExpenseId(null);
+                              setSettlementNoteInput('');
+                            }}
+                            className="h-8 px-2.5 rounded-lg border border-slate-700 text-xs text-slate-300"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1334,6 +1392,8 @@ export function FamilyView({
                                     </p>
                                     <p className="text-[11px] text-slate-500">
                                       {exp.paidByName} · {formatDateBR(exp.date)}
+                                      {exp.settledAtDate ? ` · Acertado em ${formatDateBR(exp.settledAtDate)}` : ''}
+                                      {exp.settlementNote ? ` · ${exp.settlementNote}` : ''}
                                     </p>
                                   </div>
                                 </div>
@@ -1543,6 +1603,16 @@ export function FamilyView({
           </button>
         )}
       </div>
+
+      <FamilyBudgetsAndExport
+        familyId={family.familyId}
+        familyName={family.name}
+        currentUid={user.uid}
+        members={members}
+        memberSummaries={summaries}
+        sharedExpenses={sharedExpenses}
+        categoryBudgets={categoryBudgets}
+      />
     </div>
   );
 }

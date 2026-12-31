@@ -39,11 +39,14 @@ const AssistantView = lazy(() =>
 import { computeDashboardAnalytics, diffDaysISO } from './lib/analytics';
 import { auth } from './lib/firebase';
 import { getCurrentMonthYearSaoPaulo, getTodaySaoPauloISO } from './lib/formatters';
+import { convertToBRLCents, fetchFxRates, FxRatesMap, readCachedFxRates } from './lib/fxRates';
 import { isBoletoTransaction } from './lib/importIntelligence';
 import { getStoredPinHash, hashUserPin } from './lib/pinLock';
+import { recordBackupDownloaded } from './components/BackupReminderBanner';
 import {
   ensureUserProfileAndDefaultCategories,
   fetchAllClosingChecklists,
+  saveNetWorthSnapshot,
   subscribeAnnualProvisions,
   subscribeCards,
   subscribeCategories,
@@ -52,6 +55,7 @@ import {
   subscribeDebts,
   subscribeGoals,
   subscribeInvestments,
+  subscribeNetWorthSnapshots,
   subscribeRecurringTransactions,
   subscribeTransactions,
   subscribeUserProfile,
@@ -80,6 +84,7 @@ import {
   FamilySharedGoal,
   FinancialGoal,
   InvestmentItem,
+  NetWorthSnapshot,
   RecurringTransaction,
   Transaction,
   TransactionType,
@@ -113,6 +118,9 @@ function AuthenticatedApp({ user }: { user: User }) {
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [debts, setDebts] = useState<DebtItem[]>([]);
   const [investments, setInvestments] = useState<InvestmentItem[]>([]);
+  const [netWorthSnapshots, setNetWorthSnapshots] = useState<NetWorthSnapshot[]>([]);
+  const [snapshotsLoaded, setSnapshotsLoaded] = useState(false);
+  const [fxRates, setFxRates] = useState<FxRatesMap>(() => readCachedFxRates());
   const [annualProvisions, setAnnualProvisions] = useState<AnnualProvision[]>([]);
   const [closingChecklistDoc, setClosingChecklistDoc] = useState<ClosingChecklistDoc | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -393,10 +401,22 @@ function AuthenticatedApp({ user }: { user: User }) {
   }, [privacyMode]);
 
   const lastSyncedSignatureRef = useRef<string>('');
+  const lastSnapshotSigRef = useRef<string>('');
+
+  useEffect(() => {
+    let active = true;
+    fetchFxRates().then((next) => {
+      if (active) setFxRates(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
     setDataLoading(true);
+    setSnapshotsLoaded(false);
 
     let unsubProfile: (() => void) | undefined;
     let unsubCategories: (() => void) | undefined;
@@ -404,6 +424,7 @@ function AuthenticatedApp({ user }: { user: User }) {
     let unsubWallets: (() => void) | undefined;
     let unsubDebts: (() => void) | undefined;
     let unsubInvestments: (() => void) | undefined;
+    let unsubSnapshots: (() => void) | undefined;
     let unsubProvisions: (() => void) | undefined;
     let unsubRecurring: (() => void) | undefined;
     let unsubGoals: (() => void) | undefined;
@@ -419,6 +440,10 @@ function AuthenticatedApp({ user }: { user: User }) {
         unsubWallets = subscribeWallets(user.uid, setWallets);
         unsubDebts = subscribeDebts(user.uid, setDebts);
         unsubInvestments = subscribeInvestments(user.uid, setInvestments);
+        unsubSnapshots = subscribeNetWorthSnapshots(user.uid, (items) => {
+          setNetWorthSnapshots(items);
+          setSnapshotsLoaded(true);
+        });
         unsubProvisions = subscribeAnnualProvisions(user.uid, setAnnualProvisions);
         unsubRecurring = subscribeRecurringTransactions(user.uid, setRecurringTransactions);
         unsubGoals = subscribeGoals(user.uid, setGoals);
@@ -441,6 +466,7 @@ function AuthenticatedApp({ user }: { user: User }) {
       unsubWallets?.();
       unsubDebts?.();
       unsubInvestments?.();
+      unsubSnapshots?.();
       unsubProvisions?.();
       unsubRecurring?.();
       unsubGoals?.();
@@ -448,6 +474,47 @@ function AuthenticatedApp({ user }: { user: User }) {
       unsubTransactions?.();
     };
   }, [user]);
+
+  // Auto-save current month net worth snapshot only when values change
+  useEffect(() => {
+    if (dataLoading || !snapshotsLoaded) return;
+    if (wallets.length === 0 && investments.length === 0 && debts.length === 0) return;
+
+    const currentPeriod = getCurrentMonthYearSaoPaulo();
+    const monthKey = `${currentPeriod.year}-${String(currentPeriod.month).padStart(2, '0')}`;
+    const walletsCents = wallets.reduce(
+      (sum, w) => sum + convertToBRLCents(w.balanceCents, w.currency, fxRates),
+      0
+    );
+    const investmentsCents = investments.reduce((sum, i) => sum + i.currentCents, 0);
+    const debtsCents = debts.reduce((sum, d) => sum + d.balanceCents, 0);
+    const netWorthCents = walletsCents + investmentsCents - debtsCents;
+
+    const sig = `${monthKey}|${walletsCents}|${investmentsCents}|${debtsCents}`;
+    if (sig === lastSnapshotSigRef.current) return;
+
+    const existing = netWorthSnapshots.find((s) => s.monthKey === monthKey);
+    if (
+      existing &&
+      existing.walletsCents === walletsCents &&
+      existing.investmentsCents === investmentsCents &&
+      existing.debtsCents === debtsCents
+    ) {
+      lastSnapshotSigRef.current = sig;
+      return;
+    }
+
+    lastSnapshotSigRef.current = sig;
+    saveNetWorthSnapshot(user.uid, {
+      monthKey,
+      walletsCents,
+      investmentsCents,
+      debtsCents,
+      netWorthCents,
+    }).catch((err) => {
+      console.error('Falha ao salvar snapshot patrimonial:', err);
+    });
+  }, [dataLoading, snapshotsLoaded, wallets, investments, debts, fxRates, netWorthSnapshots, user.uid]);
 
   const selectedMonthKey = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
   useEffect(() => {
@@ -606,6 +673,7 @@ function AuthenticatedApp({ user }: { user: User }) {
         annualProvisions,
         closingChecklists: allChecklists,
         investments,
+        netWorthSnapshots,
       },
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -619,6 +687,7 @@ function AuthenticatedApp({ user }: { user: User }) {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    recordBackupDownloaded(user.uid);
   };
 
   if (pinLocked) {
@@ -780,6 +849,9 @@ function AuthenticatedApp({ user }: { user: User }) {
               categories={categories}
               cards={cards}
               wallets={wallets}
+              investments={investments}
+              debts={debts}
+              fxRates={fxRates}
               goals={goals}
               recurringTransactions={recurringTransactions}
               closingChecklistDoc={closingChecklistDoc}
@@ -803,6 +875,7 @@ function AuthenticatedApp({ user }: { user: User }) {
                 setPendingAssistantPrompt(prompt);
                 setActiveTab('assistant');
               }}
+              onDownloadBackup={() => void handleQuickBackupDownload()}
             />
           )}
 
@@ -867,6 +940,8 @@ function AuthenticatedApp({ user }: { user: User }) {
               categories={categories}
               cards={cards}
               investments={investments}
+              netWorthSnapshots={netWorthSnapshots}
+              fxRates={fxRates}
               recurringTransactions={recurringTransactions}
               annualProvisions={annualProvisions}
               selectedMonth={selectedMonth}
@@ -885,6 +960,7 @@ function AuthenticatedApp({ user }: { user: User }) {
               wallets={wallets}
               debts={debts}
               investments={investments}
+              fxRates={fxRates}
               userName={userName}
             />
           )}
@@ -898,6 +974,8 @@ function AuthenticatedApp({ user }: { user: User }) {
               cards={cards}
               wallets={wallets}
               debts={debts}
+              investments={investments}
+              fxRates={fxRates}
               goals={goals}
               categoryRules={categoryRules}
               recurringTransactions={recurringTransactions}
@@ -954,6 +1032,7 @@ function AuthenticatedApp({ user }: { user: User }) {
                 annualProvisions,
                 closingChecklists: closingChecklistDoc ? [closingChecklistDoc] : [],
                 investments,
+                netWorthSnapshots,
               }}
             />
           )}

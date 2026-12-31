@@ -31,6 +31,7 @@ import {
   FinancialGoal,
   InvestmentItem,
   InvestmentType,
+  NetWorthSnapshot,
   RecurringFrequency,
   RecurringTransaction,
   SpendingGroupPreference,
@@ -1330,10 +1331,14 @@ export async function createRecurringTransaction(
     categoryName: string;
     cardId?: string;
     cardName?: string;
+    walletId?: string;
+    walletName?: string;
     isBoleto?: boolean;
     dayOfMonth: number;
     frequency?: RecurringFrequency;
     targetMonth?: number;
+    endDate?: string;
+    annualAdjustmentPct?: number;
     active?: boolean;
     notes?: string;
   }
@@ -1364,6 +1369,16 @@ export async function createRecurringTransaction(
     input.type === 'expense' && input.cardId ? input.cardId.trim().slice(0, 128) : '';
   const cleanCardName =
     cleanCardId && input.cardName ? input.cardName.trim().slice(0, 50) : '';
+  const cleanWalletId =
+    !cleanCardId && input.walletId ? input.walletId.trim().slice(0, 128) : '';
+  const cleanWalletName =
+    cleanWalletId && input.walletName ? input.walletName.trim().slice(0, 50) : '';
+  const cleanEndDate =
+    input.endDate && /^\d{4}-\d{2}-\d{2}$/.test(input.endDate) ? input.endDate : '';
+  const safeAdjustment =
+    typeof input.annualAdjustmentPct === 'number' && Number.isFinite(input.annualAdjustmentPct)
+      ? Math.max(0, Math.min(100, Math.round(input.annualAdjustmentPct * 100) / 100))
+      : 0;
   const isBoletoFlag = input.type === 'expense' && !cleanCardId && Boolean(input.isBoleto);
 
   const payload: Record<string, unknown> = {
@@ -1375,10 +1390,14 @@ export async function createRecurringTransaction(
     categoryName: input.categoryName.trim().slice(0, 40),
     cardId: cleanCardId,
     cardName: cleanCardName,
+    walletId: cleanWalletId,
+    walletName: cleanWalletName,
     isBoleto: isBoletoFlag,
     dayOfMonth: safeDay,
     frequency: safeFreq,
     targetMonth: safeTargetMonth,
+    endDate: cleanEndDate,
+    annualAdjustmentPct: safeAdjustment,
     active: input.active ?? true,
     lastGeneratedMonth: '',
     notes: cleanNotes,
@@ -1405,10 +1424,14 @@ export async function updateRecurringTransaction(
     categoryName: string;
     cardId?: string;
     cardName?: string;
+    walletId?: string;
+    walletName?: string;
     isBoleto?: boolean;
     dayOfMonth: number;
     frequency?: RecurringFrequency;
     targetMonth?: number;
+    endDate?: string;
+    annualAdjustmentPct?: number;
     active: boolean;
     notes?: string;
   }
@@ -1438,6 +1461,16 @@ export async function updateRecurringTransaction(
     input.type === 'expense' && input.cardId ? input.cardId.trim().slice(0, 128) : '';
   const cleanCardName =
     cleanCardId && input.cardName ? input.cardName.trim().slice(0, 50) : '';
+  const cleanWalletId =
+    !cleanCardId && input.walletId ? input.walletId.trim().slice(0, 128) : '';
+  const cleanWalletName =
+    cleanWalletId && input.walletName ? input.walletName.trim().slice(0, 50) : '';
+  const cleanEndDate =
+    input.endDate && /^\d{4}-\d{2}-\d{2}$/.test(input.endDate) ? input.endDate : '';
+  const safeAdjustment =
+    typeof input.annualAdjustmentPct === 'number' && Number.isFinite(input.annualAdjustmentPct)
+      ? Math.max(0, Math.min(100, Math.round(input.annualAdjustmentPct * 100) / 100))
+      : 0;
   const isBoletoFlag = input.type === 'expense' && !cleanCardId && Boolean(input.isBoleto);
 
   try {
@@ -1449,10 +1482,14 @@ export async function updateRecurringTransaction(
       categoryName: input.categoryName.trim().slice(0, 40),
       cardId: cleanCardId,
       cardName: cleanCardName,
+      walletId: cleanWalletId,
+      walletName: cleanWalletName,
       isBoleto: isBoletoFlag,
       dayOfMonth: safeDay,
       frequency: safeFreq,
       targetMonth: safeTargetMonth,
+      endDate: cleanEndDate,
+      annualAdjustmentPct: safeAdjustment,
       active: Boolean(input.active),
       notes: cleanNotes,
       updatedAt: serverTimestamp(),
@@ -1783,14 +1820,30 @@ export async function postRecurringTransactionsBatch(
         if (cleanNotes) {
           txPayload.notes = cleanNotes;
         }
+        if (item.endDate && /^\d{4}-\d{2}-\d{2}$/.test(item.endDate) && dateStr > item.endDate) {
+          continue;
+        }
         if (cleanCardId) {
           txPayload.cardId = cleanCardId;
           if (cleanCardName) {
             txPayload.cardName = cleanCardName;
           }
-        } else if (item.type === 'expense' && item.isBoleto) {
-          txPayload.isBoleto = true;
-          txPayload.boletoPaid = false;
+        } else {
+          if (item.type === 'expense' && item.isBoleto) {
+            txPayload.isBoleto = true;
+            txPayload.boletoPaid = false;
+          }
+          if (item.walletId) {
+            txPayload.walletId = item.walletId.trim().slice(0, 128);
+            if (item.walletName) {
+              txPayload.walletName = item.walletName.trim().slice(0, 50);
+            }
+            const delta = item.type === 'income' ? Math.trunc(item.amountCents) : -Math.trunc(item.amountCents);
+            batch.update(doc(db, 'users', uid, 'wallets', item.walletId), {
+              balanceCents: increment(delta),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
 
         batch.set(txRef, txPayload);
@@ -2037,18 +2090,27 @@ export function subscribeWallets(
 
 export async function createWallet(
   uid: string,
-  input: { name: string; kind: WalletKind; balanceCents: number; color: string }
+  input: {
+    name: string;
+    kind: WalletKind;
+    balanceCents: number;
+    currency?: SupportedCurrency;
+    color: string;
+  }
 ): Promise<string> {
   const id = generateSafeId('wal');
   const path = `users/${uid}/wallets/${id}`;
   const cleanName = input.name.trim().slice(0, 50);
-  if (!cleanName) throw new Error('Informe o nome da carteira.');
+  if (!cleanName) throw new Error('Informe o nome do banco.');
+  const safeCurrency: SupportedCurrency =
+    input.currency === 'USD' || input.currency === 'EUR' ? input.currency : 'BRL';
   try {
     await setDoc(doc(db, 'users', uid, 'wallets', id), {
       uid,
       name: cleanName,
       kind: input.kind,
       balanceCents: Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.trunc(input.balanceCents || 0))),
+      currency: safeCurrency,
       color: /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#2563EB',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -2062,16 +2124,25 @@ export async function createWallet(
 export async function updateWallet(
   uid: string,
   walletId: string,
-  input: { name: string; kind: WalletKind; balanceCents: number; color: string }
+  input: {
+    name: string;
+    kind: WalletKind;
+    balanceCents: number;
+    currency?: SupportedCurrency;
+    color: string;
+  }
 ): Promise<void> {
   const path = `users/${uid}/wallets/${walletId}`;
   const cleanName = input.name.trim().slice(0, 50);
-  if (!cleanName) throw new Error('Informe o nome da carteira.');
+  if (!cleanName) throw new Error('Informe o nome do banco.');
+  const safeCurrency: SupportedCurrency =
+    input.currency === 'USD' || input.currency === 'EUR' ? input.currency : 'BRL';
   try {
     await updateDoc(doc(db, 'users', uid, 'wallets', walletId), {
       name: cleanName,
       kind: input.kind,
       balanceCents: Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.trunc(input.balanceCents || 0))),
+      currency: safeCurrency,
       color: /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#2563EB',
       updatedAt: serverTimestamp(),
     });
@@ -2090,7 +2161,7 @@ export async function transferBetweenWallets(
 ): Promise<void> {
   const safeAmount = Math.trunc(amountCents);
   if (safeAmount <= 0) throw new Error('Informe um valor maior que zero.');
-  if (fromWallet.id === toWallet.id) throw new Error('Escolha duas carteiras diferentes.');
+  if (fromWallet.id === toWallet.id) throw new Error('Escolha dois bancos diferentes.');
   const path = `users/${uid}/wallets`;
   const txId = generateSafeId('tx');
   try {
@@ -2114,7 +2185,7 @@ export async function transferBetweenWallets(
       walletId: fromWallet.id,
       walletName: fromWallet.name.slice(0, 50),
       isTransfer: true,
-      notes: 'Movimentação interna entre carteiras (não afeta receitas nem despesas)',
+      notes: 'Movimentação interna entre bancos (não afeta receitas nem despesas)',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -2319,6 +2390,7 @@ export interface BackupRestorePayload {
   annualProvisions?: Partial<AnnualProvision>[];
   closingChecklists?: Partial<ClosingChecklistDoc>[];
   investments?: Partial<InvestmentItem>[];
+  netWorthSnapshots?: Partial<NetWorthSnapshot>[];
 }
 
 export async function restoreBackupBatch(
@@ -2336,6 +2408,7 @@ export async function restoreBackupBatch(
   provisionsAdded: number;
   checklistsAdded: number;
   investmentsAdded: number;
+  snapshotsAdded: number;
 }> {
   const sanitizeId = (raw: unknown, prefix: string): string => {
     const s = String(raw || '').trim();
@@ -2436,6 +2509,7 @@ export async function restoreBackupBatch(
         name: String(w.name).trim().slice(0, 50),
         kind,
         balanceCents: Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.trunc(Number(w.balanceCents) || 0))),
+        currency: w.currency === 'USD' || w.currency === 'EUR' ? w.currency : 'BRL',
         color: /^#[0-9a-fA-F]{6}$/.test(String(w.color || '')) ? String(w.color) : '#2563EB',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2512,10 +2586,14 @@ export async function restoreBackupBatch(
         categoryName: String(r.categoryName || 'Outros').trim().slice(0, 40),
         cardId: r.cardId ? String(r.cardId).trim().slice(0, 128) : '',
         cardName: r.cardName ? String(r.cardName).trim().slice(0, 50) : '',
+        walletId: r.walletId ? String(r.walletId).trim().slice(0, 128) : '',
+        walletName: r.walletName ? String(r.walletName).trim().slice(0, 50) : '',
         isBoleto: Boolean(r.isBoleto),
         dayOfMonth: Math.max(1, Math.min(31, Math.trunc(Number(r.dayOfMonth) || 1))),
         frequency: freq,
         targetMonth: freq === 'yearly' ? Math.max(1, Math.min(12, Math.trunc(Number(r.targetMonth) || 1))) : 0,
+        endDate: r.endDate && /^\d{4}-\d{2}-\d{2}$/.test(String(r.endDate)) ? String(r.endDate) : '',
+        annualAdjustmentPct: Math.max(0, Math.min(100, Number(r.annualAdjustmentPct) || 0)),
         active: r.active !== false,
         lastGeneratedMonth: /^\d{4}-\d{2}$/.test(String(r.lastGeneratedMonth || ''))
           ? String(r.lastGeneratedMonth)
@@ -2682,6 +2760,30 @@ export async function restoreBackupBatch(
   }
   const investmentsAdded = await commitCreates('investments', investmentsToCreate);
 
+  const existingSnapshots = await getExistingIds('netWorthSnapshots');
+  const snapshotsToCreate: Array<{ id: string; data: Record<string, unknown> }> = [];
+  for (const s of payload.netWorthSnapshots || []) {
+    const monthKey = String(s.monthKey || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(monthKey) || existingSnapshots.has(monthKey)) continue;
+    const walletsCents = Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.trunc(Number(s.walletsCents) || 0)));
+    const investmentsCents = Math.max(0, Math.min(100_000_000_000, Math.trunc(Number(s.investmentsCents) || 0)));
+    const debtsCents = Math.max(0, Math.min(100_000_000_000, Math.trunc(Number(s.debtsCents) || 0)));
+    const netWorthCents = Math.max(-100_000_000_000, Math.min(100_000_000_000, walletsCents + investmentsCents - debtsCents));
+    snapshotsToCreate.push({
+      id: monthKey,
+      data: {
+        uid,
+        monthKey,
+        walletsCents,
+        investmentsCents,
+        debtsCents,
+        netWorthCents,
+        updatedAt: serverTimestamp(),
+      },
+    });
+  }
+  const snapshotsAdded = await commitCreates('netWorthSnapshots', snapshotsToCreate);
+
   return {
     categoriesAdded,
     cardsAdded,
@@ -2694,6 +2796,7 @@ export async function restoreBackupBatch(
     provisionsAdded,
     checklistsAdded,
     investmentsAdded,
+    snapshotsAdded,
   };
 }
 
@@ -2986,6 +3089,119 @@ export async function deleteInvestment(uid: string, investmentId: string): Promi
   }
 }
 
+export async function contributeInvestmentWithWallet(
+  uid: string,
+  investment: InvestmentItem,
+  amountCents: number,
+  mode: 'aporte' | 'resgate',
+  wallet: Wallet | null,
+  fallbackCategory: { id: string; name: string },
+  date: string
+): Promise<void> {
+  const safeAmount = Math.trunc(Math.abs(amountCents));
+  if (safeAmount <= 0) throw new Error('Informe um valor maior que zero.');
+  const path = `users/${uid}/investments/${investment.id}`;
+  const isDeposit = mode === 'aporte';
+
+  const nextInvested = isDeposit
+    ? Math.min(100_000_000_000, investment.investedCents + safeAmount)
+    : Math.max(0, investment.investedCents - safeAmount);
+  const nextCurrent = isDeposit
+    ? Math.min(100_000_000_000, investment.currentCents + safeAmount)
+    : Math.max(0, investment.currentCents - safeAmount);
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid, 'investments', investment.id), {
+      investedCents: nextInvested,
+      currentCents: nextCurrent,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (wallet) {
+      const walletDelta = isDeposit ? -safeAmount : safeAmount;
+      batch.update(doc(db, 'users', uid, 'wallets', wallet.id), {
+        balanceCents: increment(walletDelta),
+        updatedAt: serverTimestamp(),
+      });
+
+      const txId = generateSafeId('tx');
+      batch.set(doc(db, 'users', uid, 'transactions', txId), {
+        uid,
+        description: `${isDeposit ? 'Aporte' : 'Resgate'}: ${investment.name}`.slice(0, 120),
+        amountCents: safeAmount,
+        type: isDeposit ? 'expense' : 'income',
+        categoryId: fallbackCategory.id,
+        categoryName: fallbackCategory.name.slice(0, 40),
+        date,
+        walletId: wallet.id,
+        walletName: wallet.name.slice(0, 50),
+        isTransfer: true,
+        notes: `Movimentação vinculada ao banco ${wallet.name}`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// =========================================================================
+// Monthly Net Worth Snapshots
+// =========================================================================
+export function subscribeNetWorthSnapshots(
+  uid: string,
+  onData: (snapshots: NetWorthSnapshot[]) => void
+): () => void {
+  const path = `users/${uid}/netWorthSnapshots`;
+  const q = query(
+    collection(db, 'users', uid, 'netWorthSnapshots'),
+    where('uid', '==', uid),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: NetWorthSnapshot[] = snapshot.docs.map(
+        (d) => d.data() as NetWorthSnapshot
+      );
+      items.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function saveNetWorthSnapshot(
+  uid: string,
+  snapshot: Omit<NetWorthSnapshot, 'uid' | 'updatedAt'>
+): Promise<void> {
+  if (!/^\d{4}-\d{2}$/.test(snapshot.monthKey)) return;
+  const path = `users/${uid}/netWorthSnapshots/${snapshot.monthKey}`;
+  const walletsCents = Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.trunc(snapshot.walletsCents)));
+  const investmentsCents = Math.max(0, Math.min(100_000_000_000, Math.trunc(snapshot.investmentsCents)));
+  const debtsCents = Math.max(0, Math.min(100_000_000_000, Math.trunc(snapshot.debtsCents)));
+  const netWorthCents = Math.max(-100_000_000_000, Math.min(100_000_000_000, walletsCents + investmentsCents - debtsCents));
+  try {
+    await setDoc(doc(db, 'users', uid, 'netWorthSnapshots', snapshot.monthKey), {
+      uid,
+      monthKey: snapshot.monthKey,
+      walletsCents,
+      investmentsCents,
+      debtsCents,
+      netWorthCents,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 // =========================================================================
 // Atomic OFX/CSV Bank Statement Batch Import (updates target wallet)
 // =========================================================================
@@ -3142,6 +3358,7 @@ export async function deleteAllUserDataAndAccount(user: User): Promise<void> {
     await deleteCol('debts');
     await deleteCol('annualProvisions');
     await deleteCol('closingChecklists');
+    await deleteCol('netWorthSnapshots');
     await deleteCol('investments');
     await deleteCol('categories');
 

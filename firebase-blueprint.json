@@ -291,6 +291,23 @@
           "type": "boolean",
           "description": "Indica que a despesa recorrente deve entrar como boleto na aba Faturas."
         },
+        "walletId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "walletName": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Data limite opcional (YYYY-MM-DD) para encerrar a recorrência."
+        },
+        "annualAdjustmentPct": {
+          "type": "number",
+          "description": "Percentual opcional de reajuste anual (0 a 100)."
+        },
         "dayOfMonth": {
           "type": "integer",
           "description": "Dia do mês de vencimento ou lançamento (1 a 31)."
@@ -861,6 +878,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 50 },
         "kind": { "type": "string", "enum": ["checking", "savings", "cash", "voucher", "investment"] },
         "balanceCents": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["BRL", "USD", "EUR"] },
         "color": { "type": "string", "minLength": 7, "maxLength": 7 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -998,6 +1016,35 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["familyId", "goalId", "memberUid", "memberName", "amountCents", "createdAt"]
+    },
+    "NetWorthSnapshot": {
+      "title": "NetWorthSnapshot",
+      "description": "Snapshot mensal consolidado de patrimônio líquido (carteiras + investimentos - dívidas).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "walletsCents": { "type": "integer" },
+        "investmentsCents": { "type": "integer" },
+        "debtsCents": { "type": "integer" },
+        "netWorthCents": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "monthKey", "walletsCents", "investmentsCents", "debtsCents", "netWorthCents", "updatedAt"]
+    },
+    "FamilyCategoryBudget": {
+      "title": "FamilyCategoryBudget",
+      "description": "Meta mensal de gastos compartilhada da casa por categoria.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "monthlyLimitCents": { "type": "integer" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "categoryName", "monthlyLimitCents", "createdByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1096,6 +1143,14 @@
     "/families/{familyId}/sharedGoals/{goalId}/contributions/{contributionId}": {
       "schema": { "$ref": "#/entities/FamilyGoalContribution" },
       "description": "Registro de aportes/resgates realizados em metas da família."
+    },
+    "/users/{uid}/netWorthSnapshots/{monthKey}": {
+      "schema": { "$ref": "#/entities/NetWorthSnapshot" },
+      "description": "Histórico mensal do patrimônio líquido consolidado por usuário."
+    },
+    "/families/{familyId}/categoryBudgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/FamilyCategoryBudget" },
+      "description": "Metas de orçamento mensal compartilhadas por categoria da família."
     }
   }
 }

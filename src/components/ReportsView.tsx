@@ -13,6 +13,8 @@ import {
 } from 'recharts';
 import { Calendar, Download, FileSpreadsheet, FileText, Printer, Receipt, Tag } from 'lucide-react';
 import { ExecutiveSummaryModal } from './ExecutiveSummaryModal';
+import { AnnualIRSummaryModal } from './reports/AnnualIRSummaryModal';
+import { FxRatesMap } from '../lib/fxRates';
 import { computeDashboardAnalytics, getBoletoDueStatus } from '../lib/analytics';
 import { exportReportToExcel, exportReportToPDF } from '../lib/exportReports';
 import { isBoletoTransaction } from '../lib/importIntelligence';
@@ -42,6 +44,7 @@ interface ReportsViewProps {
   wallets?: Wallet[];
   debts?: DebtItem[];
   investments?: InvestmentItem[];
+  fxRates?: FxRatesMap;
   userName: string;
 }
 
@@ -88,10 +91,12 @@ export function ReportsView({
   wallets = [],
   debts = [],
   investments = [],
+  fxRates,
   userName,
 }: ReportsViewProps) {
   const current = getCurrentMonthYearSaoPaulo();
   const [execOpen, setExecOpen] = useState(false);
+  const [irOpen, setIrOpen] = useState(false);
   const [preset, setPreset] = useState<PeriodPreset>('this_month');
   const [originFilter, setOriginFilter] = useState<string>('all');
   const [reviewYear, setReviewYear] = useState<number>(current.year);
@@ -543,6 +548,15 @@ export function ReportsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIrOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-amber-500/35 bg-[#111827] hover:bg-amber-950/30 text-xs font-medium text-amber-300 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Resumo IR
+          </button>
+
           <button
             type="button"
             onClick={() => setExecOpen(true)}
@@ -1281,6 +1295,17 @@ export function ReportsView({
         wallets={wallets}
         debts={debts}
         investments={investments}
+      />
+
+      <AnnualIRSummaryModal
+        open={irOpen}
+        onClose={() => setIrOpen(false)}
+        year={reviewYear}
+        transactions={transactions}
+        investments={investments}
+        wallets={wallets}
+        debts={debts}
+        fxRates={fxRates}
       />
     </div>
   );

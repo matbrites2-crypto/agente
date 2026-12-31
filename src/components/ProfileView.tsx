@@ -46,11 +46,13 @@ import {
   DebtItem,
   FinancialGoal,
   InvestmentItem,
+  NetWorthSnapshot,
   RecurringTransaction,
   Transaction,
   UserProfile,
   Wallet,
 } from '../types/finance';
+import { recordBackupDownloaded } from './BackupReminderBanner';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileBackupData {
@@ -65,6 +67,7 @@ interface ProfileBackupData {
   annualProvisions?: AnnualProvision[];
   closingChecklists?: ClosingChecklistDoc[];
   investments?: InvestmentItem[];
+  netWorthSnapshots?: NetWorthSnapshot[];
 }
 
 interface ProfileViewProps {
@@ -229,6 +232,7 @@ export function ProfileView({
         annualProvisions: backupData.annualProvisions?.length ?? 0,
         closingChecklists: backupData.closingChecklists?.length ?? 0,
         investments: backupData.investments?.length ?? 0,
+        netWorthSnapshots: backupData.netWorthSnapshots?.length ?? 0,
       },
       data: backupData,
     };
@@ -244,6 +248,7 @@ export function ProfileView({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    recordBackupDownloaded(user.uid);
     setBackupMessage(
       `Backup baixado com ${backupData.transactions.length} movimentações, ${backupData.cards.length} cartões, ${backupData.goals.length} metas e ${backupData.investments?.length ?? 0} investimentos.`
     );
@@ -278,6 +283,7 @@ export function ProfileView({
         annualProvisions: Array.isArray(rawData.annualProvisions) ? rawData.annualProvisions : [],
         closingChecklists: Array.isArray(rawData.closingChecklists) ? rawData.closingChecklists : [],
         investments: Array.isArray(rawData.investments) ? rawData.investments : [],
+        netWorthSnapshots: Array.isArray(rawData.netWorthSnapshots) ? rawData.netWorthSnapshots : [],
       };
 
       const counts = {
@@ -292,6 +298,7 @@ export function ProfileView({
         provisions: payload.annualProvisions?.length ?? 0,
         checklists: payload.closingChecklists?.length ?? 0,
         investments: payload.investments?.length ?? 0,
+        snapshots: payload.netWorthSnapshots?.length ?? 0,
       };
       const totalItems = Object.values(counts).reduce((a, b) => a + b, 0);
       if (totalItems === 0) {
@@ -328,14 +335,15 @@ export function ProfileView({
         result.debtsAdded +
         result.provisionsAdded +
         result.checklistsAdded +
-        result.investmentsAdded;
+        result.investmentsAdded +
+        (result.snapshotsAdded ?? 0);
 
       setRestorePreview(null);
       setRestoreFeedback({
         type: 'success',
         text:
           totalAdded > 0
-            ? `Restauração concluída: ${totalAdded} registros adicionados (${result.transactionsAdded} movimentações, ${result.categoriesAdded} categorias, ${result.cardsAdded} cartões, ${result.goalsAdded} metas, ${result.provisionsAdded} provisões, ${result.checklistsAdded} fechamentos, ${result.investmentsAdded} investimentos). Itens que já existiam foram mantidos.`
+            ? `Restauração concluída: ${totalAdded} registros adicionados (${result.transactionsAdded} movimentações, ${result.categoriesAdded} categorias, ${result.cardsAdded} cartões, ${result.goalsAdded} metas, ${result.provisionsAdded} provisões, ${result.checklistsAdded} fechamentos, ${result.investmentsAdded} investimentos, ${result.snapshotsAdded ?? 0} snapshots). Itens que já existiam foram mantidos.`
             : 'Nenhum item novo para restaurar — todos os registros do backup já estão na sua conta.',
       });
     } catch (err) {
@@ -569,7 +577,7 @@ export function ProfileView({
                   {backupData.transactions.length} movimentações · {backupData.categories.length}{' '}
                   categorias · {backupData.cards.length} cartões · {backupData.goals.length} metas
                   {(backupData.wallets?.length ?? 0) > 0
-                    ? ` · ${backupData.wallets?.length} carteiras`
+                    ? ` · ${backupData.wallets?.length} bancos`
                     : ''}
                   {(backupData.debts?.length ?? 0) > 0
                     ? ` · ${backupData.debts?.length} dívidas`
@@ -622,7 +630,7 @@ export function ProfileView({
                   {restorePreview.counts.transactions} movimentações ·{' '}
                   {restorePreview.counts.categories} categorias · {restorePreview.counts.cards}{' '}
                   cartões · {restorePreview.counts.recurring} contas fixas ·{' '}
-                  {restorePreview.counts.goals} metas · {restorePreview.counts.wallets} carteiras ·{' '}
+                  {restorePreview.counts.goals} metas · {restorePreview.counts.wallets} bancos ·{' '}
                   {restorePreview.counts.debts} dívidas
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
@@ -863,7 +871,7 @@ export function ProfileView({
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
               Remove permanentemente todas as suas movimentações, comprovantes, cartões, metas,
-              carteiras, dívidas, conversas e sua conta de acesso. Esta ação não pode ser desfeita.
+              bancos, dívidas, conversas e sua conta de acesso. Esta ação não pode ser desfeita.
             </p>
           </div>
         </div>

@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  FamilyCategoryBudget,
   FamilyConversation,
   FamilyGoalContribution,
   FamilyGroup,
@@ -864,14 +865,28 @@ export async function createFamilySharedExpense(
 export async function toggleFamilySharedExpenseSettled(
   familyId: string,
   expenseId: string,
-  settled: boolean
+  settled: boolean,
+  settlementNote?: string,
+  settledAtDate?: string
 ): Promise<void> {
   const path = `families/${familyId}/sharedExpenses/${expenseId}`;
+  const payload: Record<string, unknown> = {
+    settled,
+    updatedAt: serverTimestamp(),
+  };
+  if (settled) {
+    if (settlementNote !== undefined) {
+      payload.settlementNote = settlementNote.trim().slice(0, 180);
+    }
+    if (settledAtDate && /^\d{4}-\d{2}-\d{2}$/.test(settledAtDate)) {
+      payload.settledAtDate = settledAtDate;
+    }
+  } else {
+    payload.settlementNote = '';
+    payload.settledAtDate = '';
+  }
   try {
-    await updateDoc(doc(db, 'families', familyId, 'sharedExpenses', expenseId), {
-      settled,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'families', familyId, 'sharedExpenses', expenseId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -888,4 +903,84 @@ export async function deleteFamilySharedExpense(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// =========================================================================
+// Shared Family Category Budgets
+// =========================================================================
+export function subscribeFamilyCategoryBudgets(
+  familyId: string,
+  onData: (budgets: FamilyCategoryBudget[]) => void
+): () => void {
+  const path = `families/${familyId}/categoryBudgets`;
+  const q = query(
+    collection(db, 'families', familyId, 'categoryBudgets'),
+    where('familyId', '==', familyId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: FamilyCategoryBudget[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FamilyCategoryBudget, 'id'>),
+      }));
+      items.sort((a, b) => a.categoryName.localeCompare(b.categoryName));
+      onData(items);
+    },
+    (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function upsertFamilyCategoryBudget(
+  familyId: string,
+  uid: string,
+  input: { id?: string; categoryName: string; monthlyLimitCents: number }
+): Promise<string> {
+  const cleanName = input.categoryName.trim().slice(0, 40);
+  if (!cleanName) throw new Error('Informe o nome da categoria.');
+  const safeLimit = Math.max(1, Math.min(100_000_000_000, Math.trunc(input.monthlyLimitCents)));
+  const budgetId = input.id || generateSafeId('fbg');
+  const path = `families/${familyId}/categoryBudgets/${budgetId}`;
+
+  try {
+    if (input.id) {
+      await updateDoc(doc(db, 'families', familyId, 'categoryBudgets', budgetId), {
+        categoryName: cleanName,
+        monthlyLimitCents: safeLimit,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'families', familyId, 'categoryBudgets', budgetId), {
+        familyId,
+        categoryName: cleanName,
+        monthlyLimitCents: safeLimit,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return budgetId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteFamilyCategoryBudget(
+  familyId: string,
+  budgetId: string
+): Promise<void> {
+  const path = `families/${familyId}/categoryBudgets/${budgetId}`;
+  try {
+    await deleteDoc(doc(db, 'families', familyId, 'categoryBudgets', budgetId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

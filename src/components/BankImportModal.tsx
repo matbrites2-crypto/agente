@@ -250,7 +250,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({
         }))
       );
       toast.success(
-        `${count} lançamento(s) importado(s)${targetWallet ? ` na carteira ${targetWallet.name}` : ''}.`
+        `${count} lançamento(s) importado(s)${targetWallet ? ` no banco ${targetWallet.name}` : ''}.`
       );
       onClose();
     } catch (err) {
@@ -304,14 +304,14 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({
             <div>
               <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
                 <WalletIcon className="h-3.5 w-3.5 text-slate-400" />
-                Carteira de destino (atualiza o saldo automaticamente)
+                Banco de destino (atualiza o saldo automaticamente)
               </label>
               <select
                 value={selectedWalletId}
                 onChange={(e) => setSelectedWalletId(e.target.value)}
                 className="w-full rounded-xl border border-slate-700 bg-slate-800/60 px-3 py-2 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
-                <option value="">Sem vincular carteira</option>
+                <option value="">Sem vincular banco</option>
                 {wallets.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name} ({formatCurrencyBRL(w.balanceCents)})

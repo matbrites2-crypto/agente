@@ -199,7 +199,7 @@ export const ExecutiveSummaryModal: React.FC<ExecutiveSummaryModalProps> = ({
                 Posição patrimonial
               </h3>
               <div className="flex justify-between">
-                <span className="text-slate-300">Saldo em carteiras</span>
+                <span className="text-slate-300">Saldo em bancos</span>
                 <span className="font-mono-tabular font-semibold text-slate-100">
                   {formatCurrencyBRL(data.totalWalletsCents)}
                 </span>
@@ -298,7 +298,7 @@ export const ExecutiveSummaryModal: React.FC<ExecutiveSummaryModalProps> = ({
           )}
 
           <p className="border-t border-slate-800 pt-3 text-[11px] text-slate-500">
-            Pagamentos de fatura e transferências entre carteiras são excluídos automaticamente dos
+            Pagamentos de fatura e transferências entre bancos são excluídos automaticamente dos
             totais de receita e despesa para evitar dupla contagem.
           </p>
         </div>

@@ -1,13 +1,25 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeDashboardAnalytics } from './analytics';
+import {
+  computeCategoryBudgets,
+  computeDashboardAnalytics,
+  getBoletoDueStatus,
+} from './analytics';
 import {
   buildBankFingerprint,
   normalizeStatementDate,
   parseBankStatement,
   parseStatementAmountToCents,
 } from './bankImportParser';
-import { Category, Transaction } from '../types/finance';
+import { convertToBRLCents } from './fxRates';
+import { reconcileCardInvoice } from './invoiceReconciliation';
+import { buildAnnualIRCsv, computeAnnualIRSummary } from './irSummary';
+import {
+  computeSubscriptionSummary,
+  getMonthlyEquivalentCents,
+  isRecurringEnded,
+} from './subscriptions';
+import { Category, RecurringTransaction, Transaction } from '../types/finance';
 
 function makeCat(id: string, name: string, type: 'income' | 'expense'): Category {
   return {
@@ -185,5 +197,125 @@ describe('goal pace & proportional split math', () => {
         : Math.round(amountCents / participants.length)
     );
     assert.deepEqual(shares, [5000, 5000]);
+  });
+});
+
+describe('reconcileCardInvoice', () => {
+  it('classifies matched, missing, and amount_mismatch rows accurately', () => {
+    const appTxs: Transaction[] = [
+      makeTx({ id: 't1', description: 'Uber Trip', amountCents: 3500, date: '2026-12-10', cardId: 'c1' }),
+      makeTx({ id: 't2', description: 'Restaurante Sabor', amountCents: 8000, date: '2026-12-11', cardId: 'c1' }),
+    ];
+    const lines = [
+      { id: 'l1', date: '2026-12-10', description: 'UBER *TRIP', amountCents: 3500, type: 'expense' as const, fingerprint: 'fp1' },
+      { id: 'l2', date: '2026-12-11', description: 'RESTAURANTE SABOR LTDA', amountCents: 8900, type: 'expense' as const, fingerprint: 'fp2' },
+      { id: 'l3', date: '2026-12-12', description: 'FARMACIA CENTRAL', amountCents: 4500, type: 'expense' as const, fingerprint: 'fp3' },
+    ];
+
+    const summary = reconcileCardInvoice(lines, appTxs);
+    assert.equal(summary.matchedCount, 1);
+    assert.equal(summary.mismatchCount, 1);
+    assert.equal(summary.missingCount, 1);
+    assert.equal(summary.statementTotalCents, 16900);
+    assert.equal(summary.appTotalCents, 11500);
+    assert.equal(summary.differenceCents, 5400);
+  });
+});
+
+describe('subscriptions helpers', () => {
+  it('computes monthly equivalents, ended status, and annualized totals', () => {
+    const base: RecurringTransaction = {
+      id: 'r1',
+      uid: 'u1',
+      description: 'Netflix Premium',
+      amountCents: 5990,
+      type: 'expense',
+      categoryId: 'cat1',
+      categoryName: 'Assinaturas',
+      dayOfMonth: 5,
+      active: true,
+      lastGeneratedMonth: '',
+      frequency: 'monthly',
+    };
+    const yearly: RecurringTransaction = {
+      ...base,
+      id: 'r2',
+      description: 'Amazon Prime Anual',
+      amountCents: 16680,
+      frequency: 'yearly',
+    };
+    const ended: RecurringTransaction = {
+      ...base,
+      id: 'r3',
+      description: 'Spotify Antigo',
+      amountCents: 2190,
+      endDate: '2026-11-30',
+      active: false,
+    };
+
+    assert.equal(getMonthlyEquivalentCents(yearly), 1390);
+    assert.equal(isRecurringEnded(ended, '2026-12-15'), true);
+    assert.equal(isRecurringEnded(base, '2026-12-15'), false);
+
+    const summary = computeSubscriptionSummary([base, yearly, ended], false);
+    assert.equal(summary.activeCount, 2);
+    assert.equal(summary.totalMonthlyCents, 5990 + 1390);
+    assert.equal(summary.totalAnnualCents, (5990 + 1390) * 12);
+  });
+});
+
+describe('FX conversion & IR summary', () => {
+  it('converts USD and EUR wallets to BRL cents using provided rates', () => {
+    const rates = { BRL: 1, USD: 5.5, EUR: 6.2 };
+    assert.equal(convertToBRLCents(10000, 'BRL', rates), 10000);
+    assert.equal(convertToBRLCents(10000, 'USD', rates), 55000);
+    assert.equal(convertToBRLCents(10000, 'EUR', rates), 62000);
+  });
+
+  it('aggregates deductible IR expenses and generates semicolon CSV with BOM', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'i1', type: 'income', categoryName: 'Salário', amountCents: 800000, date: '2026-05-05' }),
+      makeTx({ id: 'd1', type: 'expense', categoryName: 'Saúde', amountCents: 150000, date: '2026-06-10' }),
+      makeTx({ id: 'd2', type: 'expense', categoryName: 'Educação', amountCents: 90000, date: '2026-07-01' }),
+      makeTx({ id: 'd3', type: 'expense', categoryName: 'Lazer', amountCents: 40000, date: '2026-07-02' }),
+      makeTx({ id: 'x1', type: 'expense', categoryName: 'Saúde', amountCents: 50000, date: '2025-12-01' }),
+    ];
+
+    const summary = computeAnnualIRSummary(2026, txs, [], [], [], { BRL: 1, USD: 5.8, EUR: 6.3 });
+    assert.equal(summary.totalIncomeCents, 800000);
+    assert.equal(summary.deductibleExpenses.length, 2);
+
+    const csv = buildAnnualIRCsv(summary);
+    assert.ok(csv.startsWith('\uFEFF'));
+    assert.ok(csv.includes('Saúde'));
+    assert.ok(csv.includes('Educação'));
+    assert.ok(csv.includes(';'));
+  });
+});
+
+describe('rollover budgets & boleto due status', () => {
+  it('applies unused budget rollover from previous month', () => {
+    const cat: Category = {
+      ...makeCat('c_food', 'Mercado', 'expense'),
+      monthlyLimitCents: 100000,
+      rolloverEnabled: true,
+    };
+    const txs: Transaction[] = [
+      makeTx({ id: 'p1', categoryId: 'c_food', categoryName: 'Mercado', amountCents: 75000, date: '2026-11-12' }),
+      makeTx({ id: 'c1', categoryId: 'c_food', categoryName: 'Mercado', amountCents: 40000, date: '2026-12-08' }),
+    ];
+
+    const [budget] = computeCategoryBudgets([cat], txs, 12, 2026);
+    assert.equal(budget.rolloverCents, 25000);
+    assert.equal(budget.limitCents, 125000);
+    assert.equal(budget.spentCents, 40000);
+  });
+
+  it('returns correct boleto due statuses relative to today', () => {
+    const baseBoleto = { isBoleto: true, type: 'expense' as const };
+    assert.equal(getBoletoDueStatus(makeTx({ ...baseBoleto, date: '2026-12-01', boletoPaid: true }), '2026-12-10'), 'paid');
+    assert.equal(getBoletoDueStatus(makeTx({ ...baseBoleto, date: '2026-12-05', boletoPaid: false }), '2026-12-10'), 'overdue');
+    assert.equal(getBoletoDueStatus(makeTx({ ...baseBoleto, date: '2026-12-12', boletoPaid: false }), '2026-12-10'), 'due_soon');
+    assert.equal(getBoletoDueStatus(makeTx({ ...baseBoleto, date: '2026-12-25', boletoPaid: false }), '2026-12-10'), 'open');
   });
 });

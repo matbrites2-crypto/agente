@@ -1114,25 +1114,29 @@ export function TransactionModal({
           {/* Wallet / Transfer option */}
           {(wallets.length > 0 || type === 'expense') && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-              {wallets.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                    Carteira / Conta (opcional)
-                  </label>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Banco (opcional)
+                </label>
+                {wallets.length > 0 ? (
                   <select
                     value={walletId}
                     onChange={(e) => setWalletId(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
                   >
-                    <option value="">Sem vínculo de carteira</option>
+                    <option value="">Sem vínculo de banco</option>
                     {wallets.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name}
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
+                ) : (
+                  <p className="text-[11px] text-slate-500 px-3 py-2.5 rounded-lg bg-[#0B1120] border border-slate-800/80">
+                    Nenhum banco cadastrado ainda (adicione em Planejamento → Bancos).
+                  </p>
+                )}
+              </div>
 
               {type === 'expense' && (
                 <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer pt-1">
