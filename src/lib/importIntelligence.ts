@@ -103,6 +103,13 @@ export function applyCategoryRulesToSuggestions(
         ? Boolean(item.isBoleto || isBoletoDescriptionOrNotes(item.description, item.notes))
         : false;
 
+    const mergedTags = Array.from(
+      new Set([
+        ...(Array.isArray(item.tags) ? item.tags : []),
+        ...(Array.isArray(matchedRule.tags) ? matchedRule.tags : []),
+      ])
+    ).slice(0, 10);
+
     return {
       ...item,
       ...(validCategory
@@ -117,6 +124,7 @@ export function applyCategoryRulesToSuggestions(
             cardName: validCard.name,
           }
         : {}),
+      ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
       isBoleto: detectedBoleto,
     };
   });

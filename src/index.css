@@ -48,3 +48,204 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.38);
 }
+
+/* Privacy Mode: blur displayed BRL currency values until toggled or hovered */
+@media screen {
+  [data-privacy="hidden"] [data-nexo-currency="true"] {
+    filter: blur(7px);
+    user-select: none;
+    transition: filter 150ms ease;
+    cursor: default;
+  }
+
+  [data-privacy="hidden"] [data-nexo-currency="true"]:hover {
+    filter: blur(0);
+  }
+}
+
+/* Light theme overrides (activated via data-theme="light" on <html>) */
+[data-theme="light"] body {
+  background-color: #F1F5F9;
+  color: #0F172A;
+}
+
+[data-theme="light"] .bg-\[\#0B1120\],
+[data-theme="light"] .bg-\[\#0B1120\]\/90 {
+  background-color: #F1F5F9 !important;
+}
+
+[data-theme="light"] .bg-\[\#111827\],
+[data-theme="light"] .bg-\[\#111827\]\/95 {
+  background-color: #FFFFFF !important;
+}
+
+[data-theme="light"] .bg-slate-800 {
+  background-color: #E2E8F0 !important;
+}
+
+[data-theme="light"] .bg-slate-800\/50,
+[data-theme="light"] .bg-slate-800\/60,
+[data-theme="light"] .bg-slate-800\/70,
+[data-theme="light"] .hover\:bg-slate-800:hover,
+[data-theme="light"] .hover\:bg-slate-800\/50:hover,
+[data-theme="light"] .hover\:bg-slate-800\/70:hover,
+[data-theme="light"] .hover\:bg-slate-800\/30:hover {
+  background-color: #E2E8F0 !important;
+}
+
+[data-theme="light"] .border-slate-800,
+[data-theme="light"] .border-slate-800\/80,
+[data-theme="light"] .border-slate-800\/90,
+[data-theme="light"] .border-slate-800\/70,
+[data-theme="light"] .border-slate-800\/60,
+[data-theme="light"] .border-slate-700 {
+  border-color: #CBD5E1 !important;
+}
+
+[data-theme="light"] .divide-slate-800\/60 > :not(:first-child),
+[data-theme="light"] .divide-slate-800\/70 > :not(:first-child),
+[data-theme="light"] .divide-slate-800\/80 > :not(:first-child) {
+  border-color: #E2E8F0 !important;
+}
+
+[data-theme="light"] .text-slate-50,
+[data-theme="light"] .text-slate-100,
+[data-theme="light"] .text-slate-200 {
+  color: #0F172A !important;
+}
+
+[data-theme="light"] .text-slate-300 {
+  color: #334155 !important;
+}
+
+[data-theme="light"] .text-slate-400 {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .text-slate-500 {
+  color: #64748B !important;
+}
+
+[data-theme="light"] .text-blue-300,
+[data-theme="light"] .text-blue-400 {
+  color: #1D4ED8 !important;
+}
+
+[data-theme="light"] .text-emerald-300,
+[data-theme="light"] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .text-red-300,
+[data-theme="light"] .text-red-400 {
+  color: #B91C1C !important;
+}
+
+[data-theme="light"] .text-amber-200,
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-400 {
+  color: #B45309 !important;
+}
+
+[data-theme="light"] .text-indigo-300,
+[data-theme="light"] .text-indigo-400 {
+  color: #4338CA !important;
+}
+
+[data-theme="light"] .bg-emerald-950\/40,
+[data-theme="light"] .bg-emerald-950\/30 {
+  background-color: #ECFDF5 !important;
+}
+
+[data-theme="light"] .bg-red-950\/40,
+[data-theme="light"] .bg-red-950\/30 {
+  background-color: #FEF2F2 !important;
+}
+
+[data-theme="light"] .bg-amber-950\/35,
+[data-theme="light"] .bg-amber-950\/30 {
+  background-color: #FFFBEB !important;
+}
+
+[data-theme="light"] .bg-blue-950\/25,
+[data-theme="light"] .bg-blue-950\/30 {
+  background-color: #EFF6FF !important;
+}
+
+[data-theme="light"] .shadow-xl {
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 8px 10px -6px rgba(15, 23, 42, 0.08) !important;
+}
+
+[data-theme="light"] input,
+[data-theme="light"] select,
+[data-theme="light"] textarea {
+  color: #0F172A;
+}
+
+[data-theme="light"] input::placeholder,
+[data-theme="light"] textarea::placeholder {
+  color: #94A3B8;
+}
+
+/* Recharts light-theme adjustments */
+[data-theme="light"] .recharts-cartesian-grid line,
+[data-theme="light"] .recharts-cartesian-grid path {
+  stroke: rgba(100, 116, 139, 0.22) !important;
+}
+
+[data-theme="light"] .recharts-text,
+[data-theme="light"] .recharts-cartesian-axis-tick-value tspan {
+  fill: #475569 !important;
+}
+
+[data-theme="light"] .recharts-legend-item-text {
+  color: #334155 !important;
+}
+
+[data-theme="light"] .recharts-default-tooltip {
+  background-color: #FFFFFF !important;
+  border-color: #CBD5E1 !important;
+  color: #0F172A !important;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12) !important;
+}
+
+[data-theme="light"] .recharts-tooltip-label,
+[data-theme="light"] .recharts-tooltip-item-name,
+[data-theme="light"] .recharts-tooltip-item-value {
+  color: #0F172A !important;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .nexo-print-overlay {
+    position: static !important;
+    display: block !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    backdrop-filter: none !important;
+  }
+
+  .nexo-print-sheet {
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+
+  .nexo-print-sheet * {
+    color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+    background-color: transparent !important;
+  }
+}
+

@@ -1,9 +1,15 @@
 export type TransactionType = 'income' | 'expense';
+export type SpendingGroupPreference = 'auto' | 'essencial' | 'nao_essencial';
+
+export type SupportedCurrency = 'BRL' | 'USD' | 'EUR';
+export type RecurringFrequency = 'monthly' | 'weekly' | 'biweekly' | 'yearly';
+export type WalletKind = 'checking' | 'savings' | 'cash' | 'voucher' | 'investment';
 
 export type AppTab =
   | 'dashboard'
   | 'transactions'
   | 'cards'
+  | 'planning'
   | 'categories'
   | 'reports'
   | 'assistant'
@@ -31,6 +37,8 @@ export interface Category {
   color: string;
   isDefault: boolean;
   monthlyLimitCents?: number;
+  rolloverEnabled?: boolean;
+  spendingGroup?: SpendingGroupPreference;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -68,6 +76,14 @@ export interface Transaction {
   invoiceMonthKey?: string; // YYYY-MM
   isBoleto?: boolean;
   boletoPaid?: boolean;
+  spendingGroup?: SpendingGroupPreference;
+  walletId?: string;
+  walletName?: string;
+  isTransfer?: boolean;
+  originalCurrency?: SupportedCurrency;
+  originalAmountCents?: number;
+  hasReceipt?: boolean;
+  tags?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -84,9 +100,76 @@ export interface RecurringTransaction {
   cardName?: string;
   isBoleto?: boolean;
   dayOfMonth: number; // 1..31
+  frequency?: RecurringFrequency;
+  targetMonth?: number; // 1..12 for yearly items (0 when unused)
   active: boolean;
   lastGeneratedMonth: string; // '' or 'YYYY-MM'
   notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Wallet {
+  id: string;
+  uid: string;
+  name: string;
+  kind: WalletKind;
+  balanceCents: number;
+  color: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DebtItem {
+  id: string;
+  uid: string;
+  name: string;
+  balanceCents: number;
+  monthlyInterestPct: number;
+  minPaymentCents: number;
+  dueDay: number; // 0..31
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AnnualProvision {
+  id: string;
+  uid: string;
+  title: string;
+  annualAmountCents: number;
+  dueMonth: number; // 1..12
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ClosingChecklistDoc {
+  uid: string;
+  monthKey: string; // YYYY-MM
+  reviewedIssues: boolean;
+  reviewedBudgets: boolean;
+  savedSurplus: boolean;
+  plannedNextMonth: boolean;
+  updatedAt?: unknown;
+}
+
+export interface SavedFilterPreset {
+  id: string;
+  name: string;
+  type: 'all' | TransactionType;
+  categoryId: string;
+  cardId: string;
+  walletId: string;
+  tag: string;
+  search: string;
+}
+
+export interface TransactionReceipt {
+  id: string; // matches transactionId
+  uid: string;
+  fileName: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  dataUrl: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -113,6 +196,29 @@ export interface CategoryRule {
   categoryName: string;
   cardId?: string;
   cardName?: string;
+  tags?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type InvestmentType =
+  | 'tesouro'
+  | 'cdb'
+  | 'acoes'
+  | 'fiis'
+  | 'fundos'
+  | 'crypto'
+  | 'outros';
+
+export interface InvestmentItem {
+  id: string;
+  uid: string;
+  name: string;
+  assetType: InvestmentType;
+  institution?: string;
+  investedCents: number;
+  currentCents: number;
+  expectedAnnualYieldPct: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -156,6 +262,7 @@ export interface SuggestedTransaction {
   cardId?: string;
   cardName?: string;
   isBoleto?: boolean;
+  tags?: string[];
 }
 
 export interface SuggestedCard {
@@ -220,6 +327,45 @@ export interface FamilyMessage {
   createdAt?: unknown;
 }
 
+export interface FamilySharedGoal {
+  id: string;
+  familyId: string;
+  title: string;
+  targetCents: number;
+  currentCents: number;
+  deadline: string; // '' or YYYY-MM-DD
+  color: string;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FamilyGoalContribution {
+  id: string;
+  familyId: string;
+  goalId: string;
+  memberUid: string;
+  memberName: string;
+  amountCents: number;
+  note?: string;
+  createdAt?: unknown;
+}
+
+export interface FamilySharedExpense {
+  id: string;
+  familyId: string;
+  description: string;
+  amountCents: number;
+  paidByUid: string;
+  paidByName: string;
+  date: string; // YYYY-MM-DD
+  settled: boolean;
+  splitMode?: 'equal' | 'proportional';
+  participantUids?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface CategorySummaryItem {
   categoryId: string;
   categoryName: string;
@@ -243,6 +389,7 @@ export interface CategoryBudgetProgress {
   categoryName: string;
   color: string;
   limitCents: number;
+  rolloverCents?: number;
   spentCents: number;
   remainingCents: number;
   percentage: number;
@@ -373,6 +520,95 @@ export interface FinancialContextForAI {
     titulo: string;
     detalhe: string;
   }>;
+  faturasEBoletosMes?: {
+    cartoesNoMes: string;
+    cartoesEmAberto: string;
+    boletosNoMes: string;
+    boletosEmAberto: string;
+    boletosVencidosQtd: number;
+    boletosVencidosTotal: string;
+    boletosVencendoEmBreveQtd: number;
+    totalPagosNoMes: string;
+    totalEmAbertoAteOMes: string;
+  };
+  diagnosticoCortes?: {
+    gastosEssenciais: string;
+    gastosNaoEssenciais: string;
+    gastosNaoClassificados: string;
+    distribuicao503020: {
+      essenciaisPctDaRenda: string;
+      estiloVidaPctDaRenda: string;
+      poupancaPctDaRenda: string;
+      metaEssenciais50: string;
+      metaEstiloVida30: string;
+      metaPoupanca20: string;
+    };
+    economiaPotencialMensalEstimada: string;
+    resultadoProjetadoAposCortes: string;
+    poupancaProjetadaAposCortesPct: string;
+    oportunidadesDeCorte: Array<{
+      prioridade: string;
+      acao: string;
+      motivo: string;
+      economiaMensalEstimada: string;
+    }>;
+    gastosRepetidosEVazamentos: Array<{
+      estabelecimento: string;
+      grupo: string;
+      frequencia: number;
+      totalMes: string;
+      ticketMedio: string;
+    }>;
+    categoriasEmAlta: Array<{
+      categoria: string;
+      mesAnterior: string;
+      mesAtual: string;
+      aumento: string;
+    }>;
+    assinaturasEGastosFixosOpcionais: Array<{
+      descricao: string;
+      categoria: string;
+      valorMensal: string;
+    }>;
+  };
+  carteirasEPatrimonio?: {
+    totalCarteiras: string;
+    totalDividas: string;
+    patrimonioLiquido: string;
+    carteiras: Array<{
+      nome: string;
+      tipo: string;
+      saldo: string;
+    }>;
+  };
+  dividasEFinanciamentos?: {
+    totalEmAberto: string;
+    parcelaMinimaTotalMensal: string;
+    itens: Array<{
+      nome: string;
+      saldoDevedor: string;
+      jurosMensalPct: string;
+      parcelaMinima: string;
+      diaVencimento: number;
+    }>;
+  };
+  metasFamiliaresResumo?: Array<{
+    titulo: string;
+    acumulado: string;
+    objetivo: string;
+    progressoPct: string;
+    prazo: string;
+  }>;
+  despesasCompartilhadasAbertas?: {
+    quantidade: number;
+    totalAberto: string;
+    itens: Array<{
+      descricao: string;
+      valor: string;
+      pagoPor: string;
+      data: string;
+    }>;
+  };
 }
 
 export interface FamilyContextForAI {
@@ -400,4 +636,22 @@ export interface FamilyContextForAI {
     categoria: string;
     valorTotalFamilia: string;
   }>;
+  metasCompartilhadasFamilia?: Array<{
+    titulo: string;
+    acumulado: string;
+    objetivo: string;
+    progressoPct: string;
+    prazo: string;
+  }>;
+  despesasCompartilhadasAbertas?: {
+    quantidade: number;
+    totalAberto: string;
+    itens: Array<{
+      descricao: string;
+      valor: string;
+      pagoPor: string;
+      data: string;
+      divisao: string;
+    }>;
+  };
 }

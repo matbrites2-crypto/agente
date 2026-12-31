@@ -41,6 +41,51 @@ async function startServer() {
     res.json({ status: 'ok', service: 'nexo-finance-ai' });
   });
 
+  let fxCache: { USD: number; EUR: number; fetchedAt: number; source: string } | null = null;
+  app.get('/api/fx-rate', async (_req, res) => {
+    const now = Date.now();
+    if (fxCache && now - fxCache.fetchedAt < 1000 * 60 * 30) {
+      return res.json({
+        USD: fxCache.USD,
+        EUR: fxCache.EUR,
+        source: fxCache.source,
+        cached: true,
+      });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const response = await fetch('https://economia.awesomeapi.com.br/last/USD-BRL,EUR-BRL', {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = (await response.json()) as {
+        USDBRL?: { bid?: string };
+        EURBRL?: { bid?: string };
+      };
+      const usd = Number.parseFloat(data?.USDBRL?.bid || '');
+      const eur = Number.parseFloat(data?.EURBRL?.bid || '');
+      if (!Number.isFinite(usd) || usd <= 0 || !Number.isFinite(eur) || eur <= 0) {
+        throw new Error('Cotação inválida');
+      }
+      fxCache = { USD: Number(usd.toFixed(4)), EUR: Number(eur.toFixed(4)), fetchedAt: now, source: 'awesomeapi' };
+      return res.json({ USD: fxCache.USD, EUR: fxCache.EUR, source: 'awesomeapi', cached: false });
+    } catch {
+      return res.json({
+        USD: fxCache?.USD ?? 5.8,
+        EUR: fxCache?.EUR ?? 6.3,
+        source: 'fallback',
+        cached: Boolean(fxCache),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   app.post('/api/assistant', async (req, res) => {
     await handleAssistantRequest(req, res);
   });

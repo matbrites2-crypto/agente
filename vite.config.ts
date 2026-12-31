@@ -51,6 +51,36 @@ export default defineConfig(() => {
               purpose: 'maskable',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Novo lançamento',
+              short_name: 'Lançar',
+              description: 'Registrar nova receita ou despesa',
+              url: '/?action=new',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Lançar por voz',
+              short_name: 'Voz',
+              description: 'Ditar gasto pelo microfone',
+              url: '/?action=voice',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Faturas e Boletos',
+              short_name: 'Faturas',
+              description: 'Ver cartões e contas a vencer',
+              url: '/?action=cards',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Planejamento',
+              short_name: 'Plano',
+              description: 'Ver carteiras, investimentos e vencimentos',
+              url: '/?action=planning',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],

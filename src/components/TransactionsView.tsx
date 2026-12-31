@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  Bookmark,
   CheckCircle2,
   CreditCard as CreditCardIcon,
   FileSpreadsheet,
@@ -13,11 +14,13 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
 import { RecurringTransactionsPanel } from './RecurringTransactionsPanel';
 import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
+import { BankImportModal } from './BankImportModal';
 import {
   applyCategoryRulesToSuggestions,
   isBoletoTransaction,
@@ -44,7 +47,13 @@ import {
   deleteAllUserTransactions,
   deleteTransaction,
   deleteTransactionsBatch,
+  fetchTransactionsWithLimit,
+  getTransactionReceipt,
   incrementAiDailyUsage,
+  updateTransaction,
+  updateTransactionsCategoryBatch,
+  updateTransactionsSpendingGroupBatch,
+  upsertCategoryRule,
 } from '../services/firestoreService';
 import {
   AppTab,
@@ -53,10 +62,14 @@ import {
   CategoryRule,
   CreditCard,
   RecurringTransaction,
+  SavedFilterPreset,
+  SpendingGroupPreference,
   SuggestedTransaction,
   Transaction,
+  TransactionReceipt,
   TransactionType,
   UserProfile,
+  Wallet,
 } from '../types/finance';
 
 interface TransactionsViewProps {
@@ -66,6 +79,7 @@ interface TransactionsViewProps {
   transactions: Transaction[];
   categories: Category[];
   cards: CreditCard[];
+  wallets?: Wallet[];
   recurringTransactions?: RecurringTransaction[];
   categoryRules?: CategoryRule[];
   requestedSubView?: 'ledger' | 'recurring';
@@ -82,6 +96,7 @@ export function TransactionsView({
   transactions,
   categories,
   cards,
+  wallets = [],
   recurringTransactions = [],
   categoryRules = [],
   requestedSubView,
@@ -100,14 +115,50 @@ export function TransactionsView({
   const [typeFilter, setTypeFilter] = useState<'all' | TransactionType>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [cardFilter, setCardFilter] = useState<string>('all');
+  const [walletFilter, setWalletFilter] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // Saved filter presets (localStorage)
+  const presetsKey = `nexo_filter_presets_${uid}`;
+  const [savedPresets, setSavedPresets] = useState<SavedFilterPreset[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(`nexo_filter_presets_${uid}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [presetNameDraft, setPresetNameDraft] = useState('');
+  const [savingPresetOpen, setSavingPresetOpen] = useState(false);
+
+  // Quick receipt preview lightbox
+  const [previewTx, setPreviewTx] = useState<Transaction | null>(null);
+  const [previewReceipt, setPreviewReceipt] = useState<TransactionReceipt | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Extended history beyond live 500 window
+  const [extendedTransactions, setExtendedTransactions] = useState<Transaction[] | null>(null);
+  const [historyLimit, setHistoryLimit] = useState(500);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(true);
+
+  const activeTransactions = useMemo(() => {
+    if (!extendedTransactions) return transactions;
+    const map = new Map<string, Transaction>();
+    for (const tx of extendedTransactions) map.set(tx.id, tx);
+    for (const tx of transactions) map.set(tx.id, tx);
+    return Array.from(map.values()).sort((a, b) => b.date.localeCompare(a.date));
+  }, [transactions, extendedTransactions]);
+
   // Batch File Upload & Extraction (up to 10 files)
   const [importerOpen, setImporterOpen] = useState(false);
+  const [bankImportOpen, setBankImportOpen] = useState(false);
   const [attachments, setAttachments] = useState<AssistantAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [uploadHint, setUploadHint] = useState('');
@@ -125,12 +176,26 @@ export function TransactionsView({
   // Bulk selection, card assignment & bulk delete for Movimentações
   const [selectedTxIds, setSelectedTxIds] = useState<Set<string>>(new Set());
   const [bulkCardId, setBulkCardId] = useState('');
+  const [bulkCategoryId, setBulkCategoryId] = useState('');
+  const [bulkSpendingGroup, setBulkSpendingGroup] = useState<'' | SpendingGroupPreference>('');
   const [assigningCard, setAssigningCard] = useState(false);
   const [bulkAssignMsg, setBulkAssignMsg] = useState<string | null>(null);
   const [confirmDeleteAllOpen, setConfirmDeleteAllOpen] = useState(false);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [bulkDeleteMsg, setBulkDeleteMsg] = useState<string | null>(null);
+  const [ruleSuggestion, setRuleSuggestion] = useState<{
+    pattern: string;
+    type: TransactionType;
+    categoryId: string;
+    categoryName: string;
+  } | null>(null);
+  const [savingRuleSuggestion, setSavingRuleSuggestion] = useState(false);
+  const [undoState, setUndoState] = useState<{
+    message: string;
+    undo: () => Promise<void>;
+  } | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
 
   const today = getTodaySaoPauloISO();
   const currentPeriod = getCurrentMonthYearSaoPaulo();
@@ -148,9 +213,21 @@ export function TransactionsView({
     return map;
   }, [cards]);
 
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of activeTransactions) {
+      if (Array.isArray(tx.tags)) {
+        for (const t of tx.tags) {
+          if (t) set.add(t);
+        }
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [activeTransactions]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return transactions.filter((tx) => {
+    return activeTransactions.filter((tx) => {
       if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
       if (categoryFilter !== 'all' && tx.categoryId !== categoryFilter) return false;
       if (cardFilter === 'none' && (tx.cardId || isBoletoTransaction(tx))) return false;
@@ -163,27 +240,102 @@ export function TransactionsView({
       ) {
         return false;
       }
+      if (walletFilter === 'none' && tx.walletId) return false;
+      if (walletFilter !== 'all' && walletFilter !== 'none' && tx.walletId !== walletFilter) {
+        return false;
+      }
+      if (tagFilter !== 'all' && (!Array.isArray(tx.tags) || !tx.tags.includes(tagFilter))) {
+        return false;
+      }
       if (startDate && tx.date < startDate) return false;
       if (endDate && tx.date > endDate) return false;
       const resolvedCard = (tx.cardId && cardNameMap.get(tx.cardId)) || tx.cardName || '';
+      const tagMatch = Array.isArray(tx.tags) && tx.tags.some((t) => t.toLowerCase().includes(q.replace(/^#/, '')));
       if (
         q &&
         !tx.description.toLowerCase().includes(q) &&
         !(tx.notes || '').toLowerCase().includes(q) &&
         !tx.categoryName.toLowerCase().includes(q) &&
-        !resolvedCard.toLowerCase().includes(q)
+        !resolvedCard.toLowerCase().includes(q) &&
+        !tagMatch
       ) {
         return false;
       }
       return true;
     });
-  }, [transactions, search, typeFilter, categoryFilter, cardFilter, startDate, endDate, cardNameMap]);
+  }, [activeTransactions, search, typeFilter, categoryFilter, cardFilter, walletFilter, tagFilter, startDate, endDate, cardNameMap]);
+
+  const savePresetsList = (next: SavedFilterPreset[]) => {
+    setSavedPresets(next);
+    try {
+      window.localStorage.setItem(presetsKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleSaveCurrentPreset = () => {
+    const cleanName = presetNameDraft.trim().slice(0, 32);
+    if (!cleanName) return;
+    const preset: SavedFilterPreset = {
+      id: `pf_${Date.now()}`,
+      name: cleanName,
+      type: typeFilter,
+      categoryId: categoryFilter,
+      cardId: cardFilter,
+      walletId: walletFilter,
+      tag: tagFilter,
+      search,
+    };
+    savePresetsList([preset, ...savedPresets].slice(0, 10));
+    setPresetNameDraft('');
+    setSavingPresetOpen(false);
+  };
+
+  const handleApplyPreset = (preset: SavedFilterPreset) => {
+    setTypeFilter(preset.type);
+    setCategoryFilter(preset.categoryId);
+    setCardFilter(preset.cardId);
+    setWalletFilter(preset.walletId || 'all');
+    setTagFilter(preset.tag || 'all');
+    setSearch(preset.search || '');
+  };
+
+  const handleOpenReceiptPreview = async (tx: Transaction) => {
+    setPreviewTx(tx);
+    setPreviewReceipt(null);
+    setPreviewLoading(true);
+    try {
+      const rec = await getTransactionReceipt(uid, tx.id);
+      setPreviewReceipt(rec);
+    } catch {
+      setPreviewReceipt(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleLoadMoreHistory = async () => {
+    if (loadingMoreHistory) return;
+    setLoadingMoreHistory(true);
+    const nextLimit = historyLimit + 500;
+    try {
+      const res = await fetchTransactionsWithLimit(uid, nextLimit);
+      setExtendedTransactions(res.items);
+      setHistoryLimit(nextLimit);
+      setHasMoreHistory(res.hasMore);
+    } catch (err) {
+      setDeleteError(formatUserErrorMessage(err, 'Erro ao carregar histórico mais antigo.'));
+    } finally {
+      setLoadingMoreHistory(false);
+    }
+  };
 
   const totals = useMemo(() => {
     let income = 0;
     let expense = 0;
     for (const tx of filtered) {
-      if (tx.isInvoicePayment) continue;
+      if (tx.isInvoicePayment || tx.isTransfer) continue;
       if (tx.type === 'income') income += tx.amountCents;
       else expense += tx.amountCents;
     }
@@ -270,6 +422,80 @@ export function TransactionsView({
     }
   };
 
+  const handleBulkAssignCategory = async () => {
+    if (selectedFilteredIds.length === 0 || !bulkCategoryId || assigningCard) return;
+    const targetCategory = categories.find((c) => c.id === bulkCategoryId);
+    if (!targetCategory) return;
+
+    const matchingIds = filtered
+      .filter((tx) => selectedFilteredIds.includes(tx.id) && tx.type === targetCategory.type)
+      .map((tx) => tx.id);
+
+    if (matchingIds.length === 0) {
+      setDeleteError(
+        `Nenhum item selecionado é do tipo ${
+          targetCategory.type === 'expense' ? 'despesa' : 'receita'
+        } para receber "${targetCategory.name}".`
+      );
+      return;
+    }
+
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setAssigningCard(true);
+    try {
+      await updateTransactionsCategoryBatch(uid, matchingIds, {
+        id: targetCategory.id,
+        name: targetCategory.name,
+      });
+      setBulkCategoryId('');
+      setSelectedTxIds(new Set());
+      setBulkAssignMsg(
+        `${matchingIds.length} ${
+          matchingIds.length === 1 ? 'lançamento movido' : 'lançamentos movidos'
+        } para a categoria "${targetCategory.name}".`
+      );
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível atualizar a categoria em lote.')
+      );
+    } finally {
+      setAssigningCard(false);
+    }
+  };
+
+  const handleBulkAssignSpendingGroup = async () => {
+    if (selectedExpenseIds.length === 0 || !bulkSpendingGroup || assigningCard) return;
+
+    setDeleteError(null);
+    setBulkAssignMsg(null);
+    setBulkDeleteMsg(null);
+    setAssigningCard(true);
+    try {
+      await updateTransactionsSpendingGroupBatch(uid, selectedExpenseIds, bulkSpendingGroup);
+      const label =
+        bulkSpendingGroup === 'essencial'
+          ? 'Essencial'
+          : bulkSpendingGroup === 'nao_essencial'
+          ? 'Extra'
+          : 'Automático';
+      setBulkSpendingGroup('');
+      setSelectedTxIds(new Set());
+      setBulkAssignMsg(
+        `${selectedExpenseIds.length} ${
+          selectedExpenseIds.length === 1 ? 'despesa marcada' : 'despesas marcadas'
+        } como ${label}.`
+      );
+    } catch (err) {
+      setDeleteError(
+        formatUserErrorMessage(err, 'Não foi possível classificar as despesas em lote.')
+      );
+    } finally {
+      setAssigningCard(false);
+    }
+  };
+
   const handleBulkDeleteSelected = async () => {
     if (selectedFilteredIds.length === 0 || bulkDeleting) return;
     setDeleteError(null);
@@ -345,12 +571,189 @@ export function TransactionsView({
     }
   };
 
-  const handleConfirmDelete = async (id: string) => {
+  const showUndo = (message: string, undo: () => Promise<void>) => {
+    setUndoState({ message, undo });
+  };
+
+  const handleTriggerUndo = async () => {
+    if (!undoState || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      await undoState.undo();
+      setUndoState(null);
+    } catch (err) {
+      setDeleteError(formatUserErrorMessage(err, 'Não foi possível desfazer a ação.'));
+    } finally {
+      setUndoBusy(false);
+    }
+  };
+
+  const handleInlineCategoryChange = async (tx: Transaction, nextCatId: string) => {
+    const nextCat = categories.find((c) => c.id === nextCatId && c.type === tx.type);
+    if (!nextCat || nextCat.id === tx.categoryId) return;
+    setDeleteError(null);
+    const prevSnapshot = { ...tx };
+    try {
+      await updateTransaction(uid, tx.id, {
+        description: tx.description,
+        amountCents: tx.amountCents,
+        type: tx.type,
+        categoryId: nextCat.id,
+        categoryName: nextCat.name,
+        date: tx.date,
+        notes: tx.notes,
+        cardId: tx.cardId,
+        cardName: tx.cardName,
+        walletId: tx.walletId,
+        walletName: tx.walletName,
+        isTransfer: tx.isTransfer,
+        isBoleto: tx.isBoleto,
+        boletoPaid: tx.boletoPaid,
+        spendingGroup: tx.spendingGroup,
+      });
+      showUndo(`Categoria de "${tx.description}" alterada para ${nextCat.name}.`, async () => {
+        await updateTransaction(uid, prevSnapshot.id, {
+          description: prevSnapshot.description,
+          amountCents: prevSnapshot.amountCents,
+          type: prevSnapshot.type,
+          categoryId: prevSnapshot.categoryId,
+          categoryName: prevSnapshot.categoryName,
+          date: prevSnapshot.date,
+          notes: prevSnapshot.notes,
+          cardId: prevSnapshot.cardId,
+          cardName: prevSnapshot.cardName,
+          walletId: prevSnapshot.walletId,
+          walletName: prevSnapshot.walletName,
+          isTransfer: prevSnapshot.isTransfer,
+          isBoleto: prevSnapshot.isBoleto,
+          boletoPaid: prevSnapshot.boletoPaid,
+          spendingGroup: prevSnapshot.spendingGroup,
+        });
+      });
+
+      const cleanPattern = tx.description
+        .replace(/\(\d+\/\d+\)/g, '')
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .join(' ')
+        .toLowerCase()
+        .slice(0, 40);
+      const alreadyHasRule = categoryRules.some(
+        (r) => r.type === tx.type && r.pattern.trim().toLowerCase() === cleanPattern
+      );
+      if (cleanPattern.length >= 3 && !alreadyHasRule) {
+        setRuleSuggestion({
+          pattern: cleanPattern,
+          type: tx.type,
+          categoryId: nextCat.id,
+          categoryName: nextCat.name,
+        });
+      }
+    } catch (err) {
+      setDeleteError(formatUserErrorMessage(err, 'Não foi possível atualizar a categoria.'));
+    }
+  };
+
+  const handleInlineGroupChange = async (
+    tx: Transaction,
+    nextGroup: SpendingGroupPreference
+  ) => {
+    const prevGroup: SpendingGroupPreference = tx.spendingGroup || 'auto';
+    if (prevGroup === nextGroup) return;
+    setDeleteError(null);
+    try {
+      await updateTransactionsSpendingGroupBatch(uid, [tx.id], nextGroup);
+      const label =
+        nextGroup === 'essencial'
+          ? 'Essencial'
+          : nextGroup === 'nao_essencial'
+          ? 'Extra'
+          : 'Automático';
+      showUndo(`"${tx.description}" marcado como ${label}.`, async () => {
+        await updateTransactionsSpendingGroupBatch(uid, [tx.id], prevGroup);
+      });
+    } catch (err) {
+      setDeleteError(formatUserErrorMessage(err, 'Não foi possível atualizar o tipo de gasto.'));
+    }
+  };
+
+  const handleAcceptRuleSuggestion = async () => {
+    if (!ruleSuggestion || savingRuleSuggestion) return;
+    setSavingRuleSuggestion(true);
+    try {
+      await upsertCategoryRule(uid, categoryRules, ruleSuggestion);
+      setBulkAssignMsg(
+        `Regra criada: "${ruleSuggestion.pattern}" agora será classificado como ${ruleSuggestion.categoryName}.`
+      );
+      setRuleSuggestion(null);
+    } catch (err) {
+      setDeleteError(formatUserErrorMessage(err, 'Não foi possível criar a regra automática.'));
+    } finally {
+      setSavingRuleSuggestion(false);
+    }
+  };
+
+  const handleConfirmDelete = async (tx: Transaction, deleteSeries = false) => {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await deleteTransaction(uid, id);
-      setConfirmDeleteId(null);
+      if (deleteSeries && tx.installmentGroupId) {
+        const seriesItems = transactions.filter(
+          (t) => t.installmentGroupId === tx.installmentGroupId
+        );
+        await deleteTransactionsBatch(
+          uid,
+          seriesItems.map((s) => s.id)
+        );
+        setConfirmDeleteId(null);
+        showUndo(
+          `${seriesItems.length} parcelas removidas.`,
+          async () => {
+            for (const s of seriesItems) {
+              await createTransaction(uid, {
+                description: s.description,
+                amountCents: s.amountCents,
+                type: s.type,
+                categoryId: s.categoryId,
+                categoryName: s.categoryName,
+                date: s.date,
+                notes: s.notes,
+                cardId: s.cardId,
+                cardName: s.cardName,
+                installmentGroupId: s.installmentGroupId,
+                installmentNumber: s.installmentNumber,
+                installmentTotal: s.installmentTotal,
+                isBoleto: s.isBoleto,
+                boletoPaid: s.boletoPaid,
+                spendingGroup: s.spendingGroup,
+              });
+            }
+          }
+        );
+      } else {
+        await deleteTransaction(uid, tx.id);
+        setConfirmDeleteId(null);
+        showUndo(`"${tx.description}" removido.`, async () => {
+          await createTransaction(uid, {
+            description: tx.description,
+            amountCents: tx.amountCents,
+            type: tx.type,
+            categoryId: tx.categoryId,
+            categoryName: tx.categoryName,
+            date: tx.date,
+            notes: tx.notes,
+            cardId: tx.cardId,
+            cardName: tx.cardName,
+            walletId: tx.walletId,
+            walletName: tx.walletName,
+            isTransfer: tx.isTransfer,
+            isBoleto: tx.isBoleto,
+            boletoPaid: tx.boletoPaid,
+            spendingGroup: tx.spendingGroup,
+          });
+        });
+      }
     } catch (err) {
       setDeleteError(
         formatUserErrorMessage(err, 'Não foi possível excluir a movimentação.')
@@ -694,18 +1097,28 @@ export function TransactionsView({
             </button>
           )}
           {subView === 'ledger' && (
-            <button
-              type="button"
-              onClick={() => setImporterOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
-                importerOpen || attachments.length > 0
-                  ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                  : 'border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200'
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Enviar arquivos{attachments.length > 0 ? ` (${attachments.length}/${MAX_ATTACHMENTS})` : ''}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setBankImportOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-500/35 bg-[#111827] hover:bg-emerald-950/30 text-xs font-medium text-emerald-300 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Importar OFX/CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => setImporterOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                  importerOpen || attachments.length > 0
+                    ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                    : 'border-slate-700 bg-[#111827] hover:bg-slate-800 text-slate-200'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Enviar arquivos{attachments.length > 0 ? ` (${attachments.length}/${MAX_ATTACHMENTS})` : ''}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1052,7 +1465,16 @@ export function TransactionsView({
             />
           </div>
 
-          <div className="md:col-span-1 flex items-center justify-end">
+          <div className="md:col-span-1 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSavingPresetOpen((v) => !v)}
+              title="Salvar filtros atuais como favorito"
+              aria-label="Salvar filtro favorito"
+              className="p-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 cursor-pointer"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1060,6 +1482,8 @@ export function TransactionsView({
                 setTypeFilter('all');
                 setCategoryFilter('all');
                 setCardFilter('all');
+                setWalletFilter('all');
+                setTagFilter('all');
                 setStartDate('');
                 setEndDate('');
               }}
@@ -1070,8 +1494,59 @@ export function TransactionsView({
           </div>
         </div>
 
+        {(savingPresetOpen || savedPresets.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/70">
+            {savingPresetOpen && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={presetNameDraft}
+                  onChange={(e) => setPresetNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveCurrentPreset();
+                    }
+                  }}
+                  placeholder="Nome do filtro (ex.: Viagem)"
+                  className="px-2.5 py-1 rounded-md bg-[#0B1120] border border-slate-700 text-xs text-slate-100 w-44"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentPreset}
+                  className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-xs text-white cursor-pointer"
+                >
+                  Salvar
+                </button>
+              </div>
+            )}
+            {savedPresets.map((preset) => (
+              <div
+                key={preset.id}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#0B1120] px-2 py-1 text-[11px] text-slate-200"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleApplyPreset(preset)}
+                  className="hover:text-blue-300 cursor-pointer"
+                >
+                  {preset.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => savePresetsList(savedPresets.filter((p) => p.id !== preset.id))}
+                  className="text-slate-500 hover:text-red-300 cursor-pointer"
+                  aria-label={`Excluir filtro ${preset.name}`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-800/80">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex items-center gap-1 p-1 bg-[#0B1120] border border-slate-800 rounded-lg">
               {(['all', 'income', 'expense'] as const).map((opt) => (
                 <button
@@ -1104,6 +1579,39 @@ export function TransactionsView({
                 </option>
               ))}
             </select>
+
+            {wallets.length > 0 && (
+              <select
+                aria-label="Filtrar por carteira"
+                value={walletFilter}
+                onChange={(e) => setWalletFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+              >
+                <option value="all">Todas as carteiras</option>
+                <option value="none">Sem carteira</option>
+                {wallets.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    Carteira: {w.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {allTags.length > 0 && (
+              <select
+                aria-label="Filtrar por tag"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+              >
+                <option value="all">Todas as tags</option>
+                {allTags.map((tg) => (
+                  <option key={tg} value={tg}>
+                    #{tg}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-5 text-xs">
@@ -1207,6 +1715,58 @@ export function TransactionsView({
         </div>
       )}
 
+      {ruleSuggestion && (
+        <div className="p-3.5 rounded-lg bg-blue-950/35 border border-blue-500/40 text-xs text-blue-100 flex flex-wrap items-center justify-between gap-3">
+          <span>
+            Quer criar uma regra automática? Sempre usar{' '}
+            <strong>{ruleSuggestion.categoryName}</strong> quando aparecer{' '}
+            <strong>"{ruleSuggestion.pattern}"</strong>?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={savingRuleSuggestion}
+              onClick={handleAcceptRuleSuggestion}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 font-medium text-white cursor-pointer"
+            >
+              {savingRuleSuggestion ? 'Salvando...' : 'Sim, criar regra'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRuleSuggestion(null)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 cursor-pointer"
+            >
+              Agora não
+            </button>
+          </div>
+        </div>
+      )}
+
+      {undoState && (
+        <div className="p-3 rounded-lg bg-[#111827] border border-slate-700 text-xs text-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <span>{undoState.message}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={undoBusy}
+              onClick={handleTriggerUndo}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 font-medium cursor-pointer disabled:opacity-50"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              {undoBusy ? 'Desfazendo...' : 'Desfazer'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoState(null)}
+              className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bulk Selection Bar: Delete Selected & Assign Card / Boleto */}
       {selectedFilteredIds.length > 0 && (
         <div className="bg-[#111827] border border-blue-500/40 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1219,30 +1779,96 @@ export function TransactionsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Bulk Category */}
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Selecionar nova categoria em lote"
+                value={bulkCategoryId}
+                onChange={(e) => setBulkCategoryId(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-100"
+              >
+                <option value="">Alterar categoria...</option>
+                <optgroup label="Despesas">
+                  {categories
+                    .filter((c) => c.type === 'expense')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Receitas">
+                  {categories
+                    .filter((c) => c.type === 'income')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </optgroup>
+              </select>
+              <button
+                type="button"
+                disabled={!bulkCategoryId || assigningCard || bulkDeleting}
+                onClick={handleBulkAssignCategory}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-medium text-slate-100 transition-colors whitespace-nowrap"
+              >
+                Aplicar
+              </button>
+            </div>
+
             {selectedExpenseIds.length > 0 && (
               <>
-                <select
-                  aria-label="Selecionar destino em Faturas"
-                  value={bulkCardId}
-                  onChange={(e) => setBulkCardId(e.target.value)}
-                  className="px-3 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-100"
-                >
-                  <option value="">Enviar despesas para Faturas...</option>
-                  <option value="__boleto__">Boletos (aba Faturas)</option>
-                  {cards.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      Cartão: {c.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!bulkCardId || assigningCard || bulkDeleting}
-                  onClick={handleBulkAssignCard}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
-                >
-                  {assigningCard ? 'Enviando...' : `Enviar para Faturas (${selectedExpenseIds.length})`}
-                </button>
+                {/* Bulk Essencial / Extra */}
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Classificar despesas como Essencial ou Extra"
+                    value={bulkSpendingGroup}
+                    onChange={(e) =>
+                      setBulkSpendingGroup(e.target.value as '' | SpendingGroupPreference)
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-100"
+                  >
+                    <option value="">Essencial / Extra...</option>
+                    <option value="essencial">Essencial</option>
+                    <option value="nao_essencial">Extra (cortável)</option>
+                    <option value="auto">Automático</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkSpendingGroup || assigningCard || bulkDeleting}
+                    onClick={handleBulkAssignSpendingGroup}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
+                  >
+                    Classificar
+                  </button>
+                </div>
+
+                {/* Bulk Faturas destination */}
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Selecionar destino em Faturas"
+                    value={bulkCardId}
+                    onChange={(e) => setBulkCardId(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0B1120] border border-slate-700 text-xs text-slate-100"
+                  >
+                    <option value="">Enviar para Faturas...</option>
+                    <option value="__boleto__">Boletos (aba Faturas)</option>
+                    {cards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Cartão: {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!bulkCardId || assigningCard || bulkDeleting}
+                    onClick={handleBulkAssignCard}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-medium text-white transition-colors whitespace-nowrap"
+                  >
+                    {assigningCard ? 'Salvando...' : `Enviar (${selectedExpenseIds.length})`}
+                  </button>
+                </div>
               </>
             )}
 
@@ -1344,58 +1970,132 @@ export function TransactionsView({
                       {formatDateBR(tx.date)}
                     </td>
                     <td className="py-3 px-4">
-                      <p className="font-medium text-slate-200">
-                        {tx.description}
+                      <p className="font-medium text-slate-200 flex items-center gap-1.5 flex-wrap">
+                        <span>{tx.description}</span>
+                        {tx.hasReceipt && (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenReceiptPreview(tx)}
+                            className="p-0.5 rounded text-blue-400 hover:text-blue-300 hover:bg-blue-950/50 cursor-pointer shrink-0"
+                            title="Visualizar comprovante"
+                            aria-label="Visualizar comprovante"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {tx.isInvoicePayment && (
-                          <span className="ml-2 text-[11px] text-emerald-400 font-normal">
-                            (Conciliação de fatura · não duplica despesa)
+                          <span className="text-[11px] text-emerald-400 font-normal">
+                            (Conciliação de fatura)
+                          </span>
+                        )}
+                        {tx.isTransfer && (
+                          <span className="text-[11px] text-sky-400 font-normal">
+                            (Transferência interna)
                           </span>
                         )}
                       </p>
-                      {tx.notes && (
-                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">{tx.notes}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                        {tx.cardId
+                          ? cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'
+                          : isBoletoTransaction(tx)
+                          ? `Boleto (${tx.boletoPaid ? 'Pago' : 'Em aberto'})`
+                          : tx.walletName || 'Conta / Pix'}
+                        {tx.originalCurrency && tx.originalCurrency !== 'BRL' && tx.originalAmountCents
+                          ? ` · Original: ${tx.originalCurrency} ${(tx.originalAmountCents / 100).toFixed(2).replace('.', ',')}`
+                          : ''}
+                        {tx.notes ? ` · ${tx.notes}` : ''}
+                      </p>
+                      {Array.isArray(tx.tags) && tx.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {tx.tags.map((tg) => (
+                            <button
+                              key={tg}
+                              type="button"
+                              onClick={() => setTagFilter(tg)}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/80 hover:bg-slate-700 text-blue-300 cursor-pointer"
+                            >
+                              #{tg}
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
-                      {tx.isInvoicePayment
-                        ? 'Conciliação'
-                        : tx.type === 'income'
-                        ? 'Receita'
-                        : 'Despesa'}{' '}
-                      · {tx.categoryName}
-                      {tx.cardId
-                        ? ` · ${cardNameMap.get(tx.cardId) || tx.cardName || 'Cartão'}`
-                        : isBoletoTransaction(tx)
-                        ? ` · Boleto (${tx.boletoPaid ? 'Pago' : 'Em aberto'})`
-                        : ''}
+                      {tx.isInvoicePayment || tx.isTransfer ? (
+                        <span>{tx.isInvoicePayment ? 'Conciliação' : 'Transferência'}</span>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                          <select
+                            aria-label={`Categoria de ${tx.description}`}
+                            value={tx.categoryId}
+                            onChange={(e) => handleInlineCategoryChange(tx, e.target.value)}
+                            className="px-2 py-1 rounded-md bg-[#0B1120] border border-slate-800 hover:border-slate-600 focus:border-blue-500 text-xs text-slate-200 max-w-[150px]"
+                          >
+                            {categories
+                              .filter((c) => c.type === tx.type)
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name}
+                                </option>
+                              ))}
+                          </select>
+                          {tx.type === 'expense' && (
+                            <select
+                              aria-label={`Tipo de gasto de ${tx.description}`}
+                              value={tx.spendingGroup || 'auto'}
+                              onChange={(e) =>
+                                handleInlineGroupChange(
+                                  tx,
+                                  e.target.value as SpendingGroupPreference
+                                )
+                              }
+                              className="px-2 py-1 rounded-md bg-[#0B1120] border border-slate-800 hover:border-slate-600 focus:border-blue-500 text-[11px] text-slate-300"
+                            >
+                              <option value="auto">Auto</option>
+                              <option value="essencial">Essencial</option>
+                              <option value="nao_essencial">Extra</option>
+                            </select>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`py-3 px-4 font-mono-tabular text-right font-medium whitespace-nowrap ${
-                        tx.isInvoicePayment
+                        tx.isInvoicePayment || tx.isTransfer
                           ? 'text-slate-400'
                           : tx.type === 'income'
                           ? 'text-emerald-400'
                           : 'text-red-400'
                       }`}
                     >
-                      {tx.isInvoicePayment ? '' : tx.type === 'income' ? '+ ' : '- '}
+                      {tx.isInvoicePayment || tx.isTransfer ? '' : tx.type === 'income' ? '+ ' : '- '}
                       {formatCurrencyBRL(tx.amountCents)}
                     </td>
                     <td className="py-3 px-5 text-right whitespace-nowrap">
                       {confirmDeleteId === tx.id ? (
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
                             disabled={deleting}
-                            onClick={() => handleConfirmDelete(tx.id)}
-                            className="text-xs font-medium text-red-400 hover:text-red-300"
+                            onClick={() => handleConfirmDelete(tx, false)}
+                            className="text-xs font-medium text-red-400 hover:text-red-300 cursor-pointer"
                           >
-                            Confirmar
+                            {tx.installmentGroupId ? 'Só esta' : 'Confirmar'}
                           </button>
+                          {tx.installmentGroupId && (
+                            <button
+                              type="button"
+                              disabled={deleting}
+                              onClick={() => handleConfirmDelete(tx, true)}
+                              className="text-xs font-medium text-red-300 underline hover:text-red-200 cursor-pointer"
+                            >
+                              Série ({tx.installmentTotal || 'todas'})
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="text-xs text-slate-400 hover:text-slate-200"
+                            className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
                           >
                             Cancelar
                           </button>
@@ -1405,7 +2105,7 @@ export function TransactionsView({
                           <button
                             type="button"
                             onClick={() => onEditTransaction(tx)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-800 cursor-pointer"
                             aria-label="Editar movimentação"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -1413,7 +2113,7 @@ export function TransactionsView({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(tx.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
                             aria-label="Excluir movimentação"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1427,9 +2127,86 @@ export function TransactionsView({
             </table>
           </div>
         )}
+        {transactions.length >= 500 && hasMoreHistory && (
+          <div className="p-4 border-t border-slate-800/80 text-center">
+            <button
+              type="button"
+              disabled={loadingMoreHistory}
+              onClick={() => void handleLoadMoreHistory()}
+              className="px-4 py-2 rounded-lg border border-slate-700 bg-[#0B1120] hover:bg-slate-800 disabled:opacity-50 text-xs font-medium text-slate-200 cursor-pointer"
+            >
+              {loadingMoreHistory
+                ? 'Carregando lançamentos antigos...'
+                : `Carregar mais histórico (exibindo ${activeTransactions.length})`}
+            </button>
+          </div>
+        )}
       </div>
         </>
       )}
+
+      {/* Quick Receipt Lightbox */}
+      {previewTx && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewTx(null)}
+        >
+          <div
+            className="max-w-lg w-full bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-100 truncate">
+                  {previewTx.description}
+                </h3>
+                <p className="text-xs text-slate-400 font-mono-tabular">
+                  {formatDateBR(previewTx.date)} · {formatCurrencyBRL(previewTx.amountCents)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewTx(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+                aria-label="Fechar comprovante"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {previewLoading ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                Carregando comprovante...
+              </div>
+            ) : previewReceipt ? (
+              <div className="space-y-2">
+                <img
+                  src={previewReceipt.dataUrl}
+                  alt={previewReceipt.fileName}
+                  className="w-full max-h-[65vh] object-contain rounded-lg border border-slate-800 bg-[#0B1120]"
+                />
+                <p className="text-[11px] text-slate-400 truncate">{previewReceipt.fileName}</p>
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-400">
+                Nenhum comprovante encontrado para este lançamento.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <BankImportModal
+        uid={uid}
+        isOpen={bankImportOpen}
+        onClose={() => setBankImportOpen(false)}
+        wallets={wallets}
+        categories={categories}
+        cards={cards}
+        categoryRules={categoryRules}
+        existingTransactions={activeTransactions}
+      />
     </div>
   );
 }

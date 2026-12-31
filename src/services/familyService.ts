@@ -18,10 +18,13 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   FamilyConversation,
+  FamilyGoalContribution,
   FamilyGroup,
   FamilyMember,
   FamilyMemberSummary,
   FamilyMessage,
+  FamilySharedExpense,
+  FamilySharedGoal,
 } from '../types/finance';
 
 function generateSafeId(prefix: string): string {
@@ -342,8 +345,24 @@ export async function deleteFamilyGroup(
         limit(50)
       )
     );
+    const goalsSnap = await getDocs(
+      query(
+        collection(db, 'families', family.familyId, 'sharedGoals'),
+        where('familyId', '==', family.familyId),
+        limit(100)
+      )
+    );
+    const expensesSnap = await getDocs(
+      query(
+        collection(db, 'families', family.familyId, 'sharedExpenses'),
+        where('familyId', '==', family.familyId),
+        limit(200)
+      )
+    );
 
     const batch = writeBatch(db);
+    goalsSnap.docs.forEach((d) => batch.delete(d.ref));
+    expensesSnap.docs.forEach((d) => batch.delete(d.ref));
     summariesSnap.docs.forEach((d) => batch.delete(d.ref));
     membersSnap.docs.forEach((d) => batch.delete(d.ref));
     if (family.inviteCode) {
@@ -603,3 +622,270 @@ export async function deleteFamilyConversation(
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export function subscribeFamilySharedGoals(
+  familyId: string,
+  onData: (goals: FamilySharedGoal[]) => void
+): () => void {
+  const path = `families/${familyId}/sharedGoals`;
+  const q = query(
+    collection(db, 'families', familyId, 'sharedGoals'),
+    where('familyId', '==', familyId),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: FamilySharedGoal[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FamilySharedGoal, 'id'>),
+      }));
+      items.sort((a, b) => toMillis(b.updatedAt) - toMillis(a.updatedAt));
+      onData(items);
+    },
+    (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createFamilySharedGoal(
+  familyId: string,
+  createdByUid: string,
+  input: {
+    title: string;
+    targetCents: number;
+    currentCents?: number;
+    deadline?: string;
+    color?: string;
+  }
+): Promise<string> {
+  const goalId = generateSafeId('fgoal');
+  const path = `families/${familyId}/sharedGoals/${goalId}`;
+  const cleanTitle = input.title.trim().slice(0, 80);
+  if (!cleanTitle) throw new Error('Informe o nome da meta da família.');
+
+  try {
+    await setDoc(doc(db, 'families', familyId, 'sharedGoals', goalId), {
+      familyId,
+      title: cleanTitle,
+      targetCents: Math.max(1, Math.min(100_000_000_000, Math.trunc(input.targetCents))),
+      currentCents: Math.max(0, Math.min(100_000_000_000, Math.trunc(input.currentCents ?? 0))),
+      deadline: input.deadline && /^\d{4}-\d{2}-\d{2}$/.test(input.deadline) ? input.deadline : '',
+      color: input.color && /^#[0-9a-fA-F]{6}$/.test(input.color) ? input.color : '#22C55E',
+      createdByUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return goalId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function contributeFamilySharedGoal(
+  familyId: string,
+  goal: FamilySharedGoal,
+  deltaCents: number,
+  actor?: { uid: string; name: string },
+  note?: string
+): Promise<void> {
+  const path = `families/${familyId}/sharedGoals/${goal.id}`;
+  const cleanDelta = Math.trunc(deltaCents);
+  const nextCurrent = Math.max(
+    0,
+    Math.min(100_000_000_000, Math.trunc(goal.currentCents + cleanDelta))
+  );
+  try {
+    if (actor && cleanDelta !== 0) {
+      const batch = writeBatch(db);
+      const goalRef = doc(db, 'families', familyId, 'sharedGoals', goal.id);
+      batch.update(goalRef, {
+        currentCents: nextCurrent,
+        updatedAt: serverTimestamp(),
+      });
+      const contribId = generateSafeId('fcontrib');
+      const contribRef = doc(
+        db,
+        'families',
+        familyId,
+        'sharedGoals',
+        goal.id,
+        'contributions',
+        contribId
+      );
+      const contribPayload: Record<string, unknown> = {
+        familyId,
+        goalId: goal.id,
+        memberUid: actor.uid,
+        memberName: actor.name.trim().slice(0, 100) || 'Membro',
+        amountCents: Math.max(-100_000_000_000, Math.min(100_000_000_000, cleanDelta)),
+        createdAt: serverTimestamp(),
+      };
+      const cleanNote = note ? note.trim().slice(0, 120) : '';
+      if (cleanNote) {
+        contribPayload.note = cleanNote;
+      }
+      batch.set(contribRef, contribPayload);
+      await batch.commit();
+      return;
+    }
+
+    await updateDoc(doc(db, 'families', familyId, 'sharedGoals', goal.id), {
+      currentCents: nextCurrent,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeFamilyGoalContributions(
+  familyId: string,
+  goalId: string,
+  onData: (items: FamilyGoalContribution[]) => void
+): () => void {
+  const path = `families/${familyId}/sharedGoals/${goalId}/contributions`;
+  const q = query(
+    collection(db, 'families', familyId, 'sharedGoals', goalId, 'contributions'),
+    where('familyId', '==', familyId),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: FamilyGoalContribution[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FamilyGoalContribution, 'id'>),
+      }));
+      items.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+      onData(items);
+    },
+    (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function deleteFamilySharedGoal(familyId: string, goalId: string): Promise<void> {
+  const path = `families/${familyId}/sharedGoals/${goalId}`;
+  try {
+    await deleteDoc(doc(db, 'families', familyId, 'sharedGoals', goalId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeFamilySharedExpenses(
+  familyId: string,
+  onData: (expenses: FamilySharedExpense[]) => void
+): () => void {
+  const path = `families/${familyId}/sharedExpenses`;
+  const q = query(
+    collection(db, 'families', familyId, 'sharedExpenses'),
+    where('familyId', '==', familyId),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: FamilySharedExpense[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<FamilySharedExpense, 'id'>),
+      }));
+      items.sort((a, b) => {
+        if (a.settled !== b.settled) return a.settled ? 1 : -1;
+        return b.date.localeCompare(a.date);
+      });
+      onData(items);
+    },
+    (error) => {
+      if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+        onData([]);
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createFamilySharedExpense(
+  familyId: string,
+  input: {
+    description: string;
+    amountCents: number;
+    paidByUid: string;
+    paidByName: string;
+    date: string;
+    splitMode?: 'equal' | 'proportional';
+    participantUids?: string[];
+  }
+): Promise<string> {
+  const expenseId = generateSafeId('fexp');
+  const path = `families/${familyId}/sharedExpenses/${expenseId}`;
+  const cleanDesc = input.description.trim().slice(0, 100);
+  if (!cleanDesc) throw new Error('Informe a descrição da conta compartilhada.');
+
+  const payload: Record<string, unknown> = {
+    familyId,
+    description: cleanDesc,
+    amountCents: Math.max(1, Math.min(100_000_000_000, Math.trunc(input.amountCents))),
+    paidByUid: input.paidByUid,
+    paidByName: input.paidByName.trim().slice(0, 100) || 'Membro',
+    date: input.date,
+    settled: false,
+    splitMode: input.splitMode === 'proportional' ? 'proportional' : 'equal',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (Array.isArray(input.participantUids) && input.participantUids.length > 0) {
+    payload.participantUids = Array.from(
+      new Set(input.participantUids.map((u) => String(u).trim()).filter(Boolean))
+    ).slice(0, 20);
+  }
+
+  try {
+    await setDoc(doc(db, 'families', familyId, 'sharedExpenses', expenseId), payload);
+    return expenseId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleFamilySharedExpenseSettled(
+  familyId: string,
+  expenseId: string,
+  settled: boolean
+): Promise<void> {
+  const path = `families/${familyId}/sharedExpenses/${expenseId}`;
+  try {
+    await updateDoc(doc(db, 'families', familyId, 'sharedExpenses', expenseId), {
+      settled,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFamilySharedExpense(
+  familyId: string,
+  expenseId: string
+): Promise<void> {
+  const path = `families/${familyId}/sharedExpenses/${expenseId}`;
+  try {
+    await deleteDoc(doc(db, 'families', familyId, 'sharedExpenses', expenseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

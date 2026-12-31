@@ -15,14 +15,15 @@ import {
   deleteGoal,
   updateGoal,
 } from '../services/firestoreService';
-import { FinancialGoal } from '../types/finance';
+import { FinancialGoal, Transaction } from '../types/finance';
 
 interface GoalsPanelProps {
   uid: string;
   goals: FinancialGoal[];
+  transactions?: Transaction[];
 }
 
-export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
+export function GoalsPanel({ uid, goals, transactions = [] }: GoalsPanelProps) {
   const [title, setTitle] = useState('');
   const [targetInput, setTargetInput] = useState('');
   const [currentInput, setCurrentInput] = useState('');
@@ -51,6 +52,22 @@ export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
       totalTargetCents > 0 ? Math.min(100, (totalCurrentCents / totalTargetCents) * 100) : 0;
     return { totalTargetCents, totalCurrentCents, completedCount, overallPct };
   }, [goals]);
+
+  // Average monthly surplus over the last up to 3 months with data (excluding transfers/invoice payments)
+  const avgMonthlySurplusCents = useMemo(() => {
+    const byMonth = new Map<string, number>();
+    for (const tx of transactions) {
+      if (tx.isInvoicePayment || tx.isTransfer) continue;
+      const key = tx.date?.slice(0, 7);
+      if (!key || !/^\d{4}-\d{2}$/.test(key)) continue;
+      const delta = tx.type === 'income' ? tx.amountCents : -tx.amountCents;
+      byMonth.set(key, (byMonth.get(key) ?? 0) + delta);
+    }
+    const recentKeys = Array.from(byMonth.keys()).sort().slice(-3);
+    if (recentKeys.length === 0) return 0;
+    const total = recentKeys.reduce((acc, k) => acc + (byMonth.get(k) ?? 0), 0);
+    return Math.round(total / recentKeys.length);
+  }, [transactions]);
 
   const todayISO = getTodaySaoPauloISO();
   const todayMs = Date.UTC(
@@ -344,6 +361,7 @@ export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
             const isCompleted = goal.status === 'completed' || goal.currentCents >= goal.targetCents;
 
             let deadlineLabel = 'Sem prazo definido';
+            let monthlyNeededCents: number | null = null;
             if (goal.deadline && /^\d{4}-\d{2}-\d{2}$/.test(goal.deadline)) {
               const deadlineMs = Date.UTC(
                 Number(goal.deadline.slice(0, 4)),
@@ -351,6 +369,10 @@ export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
                 Number(goal.deadline.slice(8, 10))
               );
               const diffDays = Math.round((deadlineMs - todayMs) / 86_400_000);
+              if (!isCompleted && diffDays > 0) {
+                const monthsLeft = Math.max(1, diffDays / 30.4375);
+                monthlyNeededCents = Math.ceil(remainingCents / monthsLeft);
+              }
               deadlineLabel =
                 diffDays > 0
                   ? `${formatDateBR(goal.deadline)} (${diffDays}d restantes)`
@@ -358,6 +380,11 @@ export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
                   ? `${formatDateBR(goal.deadline)} (vence hoje)`
                   : `${formatDateBR(goal.deadline)} (prazo expirado)`;
             }
+
+            const etaMonths =
+              !isCompleted && avgMonthlySurplusCents > 0
+                ? Math.ceil(remainingCents / avgMonthlySurplusCents)
+                : null;
 
             const draftVal = customAporte[goal.id] ?? '';
 
@@ -447,9 +474,19 @@ export function GoalsPanel({ uid, goals }: GoalsPanelProps) {
                   </div>
 
                   {!isCompleted && (
-                    <p className="text-[11px] text-slate-400 font-mono-tabular">
-                      Faltam {formatCurrencyBRL(remainingCents)} para concluir
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono-tabular">
+                      <span>Faltam {formatCurrencyBRL(remainingCents)} para concluir</span>
+                      {monthlyNeededCents !== null && (
+                        <span className="text-sky-400">
+                          Guardar {formatCurrencyBRL(monthlyNeededCents)}/mês
+                        </span>
+                      )}
+                      {etaMonths !== null && (
+                        <span className="text-emerald-400">
+                          ETA: ~{etaMonths} {etaMonths === 1 ? 'mês' : 'meses'} pela sobra média
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
 

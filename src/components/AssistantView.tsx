@@ -24,6 +24,10 @@ import {
 } from './AssistantAvatar';
 import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
 import { buildFamilyContextForAI, buildFinancialContextForAI } from '../lib/analytics';
+import {
+  buildSpendingDiagnosticForAI,
+  computeSpendingDiagnostic,
+} from '../lib/spendingAgent';
 import { applyCategoryRulesToSuggestions } from '../lib/importIntelligence';
 import {
   formatBytes,
@@ -62,16 +66,20 @@ import {
   Category,
   CategoryRule,
   CreditCard,
+  DebtItem,
   FamilyConversation,
   FamilyGroup,
   FamilyMember,
   FamilyMemberSummary,
   FamilyMessage,
+  FamilySharedExpense,
+  FamilySharedGoal,
   FinancialGoal,
   RecurringTransaction,
   SuggestedTransaction,
   Transaction,
   UserProfile,
+  Wallet,
 } from '../types/finance';
 
 interface AssistantViewProps {
@@ -80,6 +88,8 @@ interface AssistantViewProps {
   transactions: Transaction[];
   categories: Category[];
   cards: CreditCard[];
+  wallets?: Wallet[];
+  debts?: DebtItem[];
   recurringTransactions?: RecurringTransaction[];
   goals?: FinancialGoal[];
   categoryRules?: CategoryRule[];
@@ -88,20 +98,24 @@ interface AssistantViewProps {
   family: FamilyGroup | null;
   familyMembers: FamilyMember[];
   familySummaries: FamilyMemberSummary[];
+  familySharedGoals?: FamilySharedGoal[];
+  familySharedExpenses?: FamilySharedExpense[];
   assistantMode: 'personal' | 'family';
   onChangeMode: (mode: 'personal' | 'family') => void;
   onNavigateTab: (tab: AppTab) => void;
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
 }
 
 const DAILY_AI_LIMIT = 30;
 
 const PERSONAL_SUGGESTIONS = [
-  'Quanto gastei este mês?',
-  'Quanto recebi e quanto consegui economizar?',
-  'Qual categoria possui mais despesas?',
-  'Quais são meus maiores gastos e onde posso economizar?',
-  'Como evoluiu meu saldo nos últimos meses?',
-  'Quais despesas estão aumentando em relação ao mês anterior?',
+  'Faça um raio-X completo dos meus gastos e diga onde cortar',
+  'Quais compras repetidas estão drenando meu dinheiro?',
+  'Monte um plano para eu economizar 20% da minha renda',
+  'Quais assinaturas ou gastos não essenciais posso pausar?',
+  'Como está minha distribuição na regra 50/30/20?',
+  'Quais despesas mais subiram em relação ao mês anterior?',
 ];
 
 const FAMILY_SUGGESTIONS = [
@@ -117,6 +131,8 @@ export function AssistantView({
   transactions,
   categories,
   cards,
+  wallets = [],
+  debts = [],
   recurringTransactions = [],
   goals = [],
   categoryRules = [],
@@ -125,9 +141,13 @@ export function AssistantView({
   family,
   familyMembers,
   familySummaries,
+  familySharedGoals = [],
+  familySharedExpenses = [],
   assistantMode,
   onChangeMode,
   onNavigateTab,
+  initialPrompt = null,
+  onConsumeInitialPrompt,
 }: AssistantViewProps) {
   const effectiveMode: 'personal' | 'family' =
     assistantMode === 'family' && family ? 'family' : 'personal';
@@ -261,19 +281,53 @@ export function AssistantView({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [personalMessages, familyMessages, suggestedItems, sending, effectiveMode]);
 
-  const personalContext = useMemo(
+  const personalDiagnostic = useMemo(
     () =>
-      buildFinancialContextForAI(
+      computeSpendingDiagnostic(
         transactions,
         categories,
-        selectedMonth,
-        selectedYear,
+        cards,
         recurringTransactions,
-        goals,
-        cards
+        selectedMonth,
+        selectedYear
       ),
-    [transactions, categories, selectedMonth, selectedYear, recurringTransactions, goals, cards]
+    [transactions, categories, cards, recurringTransactions, selectedMonth, selectedYear]
   );
+
+  const personalContext = useMemo(() => {
+    const base = buildFinancialContextForAI(
+      transactions,
+      categories,
+      selectedMonth,
+      selectedYear,
+      recurringTransactions,
+      goals,
+      cards,
+      {
+        wallets,
+        debts,
+        familySharedGoals,
+        familySharedExpenses,
+      }
+    );
+    return {
+      ...base,
+      diagnosticoCortes: buildSpendingDiagnosticForAI(personalDiagnostic),
+    };
+  }, [
+    transactions,
+    categories,
+    selectedMonth,
+    selectedYear,
+    recurringTransactions,
+    goals,
+    cards,
+    wallets,
+    debts,
+    familySharedGoals,
+    familySharedExpenses,
+    personalDiagnostic,
+  ]);
 
   const familyContext = useMemo(() => {
     if (!family) return null;
@@ -282,9 +336,19 @@ export function AssistantView({
       familyMembers.length,
       familySummaries,
       selectedMonth,
-      selectedYear
+      selectedYear,
+      familySharedGoals,
+      familySharedExpenses
     );
-  }, [family, familyMembers.length, familySummaries, selectedMonth, selectedYear]);
+  }, [
+    family,
+    familyMembers.length,
+    familySummaries,
+    selectedMonth,
+    selectedYear,
+    familySharedGoals,
+    familySharedExpenses,
+  ]);
 
   const activeConversations =
     effectiveMode === 'family' ? familyConversations : personalConversations;
@@ -389,7 +453,7 @@ export function AssistantView({
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const handleSendQuestion = async (questionText: string) => {
+  const handleSendQuestion = async (questionText: string, forceNewConversation = false) => {
     const trimmed = questionText.trim();
     if ((!trimmed && attachments.length === 0) || sending) return;
 
@@ -415,7 +479,7 @@ export function AssistantView({
     setAttachments([]);
 
     try {
-      let targetConvId = activeConvId;
+      let targetConvId = forceNewConversation ? null : activeConvId;
       const convTitle = (trimmed || attachmentNames[0] || 'Leitura de arquivo').slice(0, 60);
 
       if (effectiveMode === 'family' && family) {
@@ -452,17 +516,18 @@ export function AssistantView({
       }
 
       const idToken = await user.getIdToken();
-      const recentHistory =
-        effectiveMode === 'family'
-          ? familyMessages.slice(-8).map((m) => ({
-              role: m.role,
-              authorName: m.authorName,
-              content: m.content,
-            }))
-          : personalMessages.slice(-8).map((m) => ({
-              role: m.role,
-              content: m.content,
-            }));
+      const recentHistory = forceNewConversation
+        ? []
+        : effectiveMode === 'family'
+        ? familyMessages.slice(-8).map((m) => ({
+            role: m.role,
+            authorName: m.authorName,
+            content: m.content,
+          }))
+        : personalMessages.slice(-8).map((m) => ({
+            role: m.role,
+            content: m.content,
+          }));
 
       const batches =
         currentAttachments.length > 0 ? splitAttachmentsIntoBatches(currentAttachments) : [[]];
@@ -607,6 +672,25 @@ export function AssistantView({
       setSending(false);
     }
   };
+
+  const consumedPromptRef = useRef<string | null>(null);
+  useEffect(() => {
+    const clean = initialPrompt?.trim();
+    if (!clean) {
+      consumedPromptRef.current = null;
+      return;
+    }
+    if (consumedPromptRef.current === clean || sending) return;
+    consumedPromptRef.current = clean;
+    onConsumeInitialPrompt?.();
+    if (effectiveMode === 'personal' && usedToday < DAILY_AI_LIMIT) {
+      setActivePersonalId(null);
+      void handleSendQuestion(clean, true);
+    } else {
+      setInput(clean);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPrompt]);
 
   const handleUpdateSuggestion = (
     localId: string,

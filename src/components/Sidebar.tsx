@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowLeftRight,
   Bot,
+  CalendarRange,
   FileBarChart2,
   LayoutDashboard,
   LogOut,
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
   { id: 'transactions', label: 'Movimentações', icon: ArrowLeftRight },
   { id: 'cards', label: 'Faturas', icon: Receipt },
   { id: 'categories', label: 'Categorias', icon: Tags },
+  { id: 'planning', label: 'Planejamento', icon: CalendarRange },
   { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
   { id: 'assistant', label: 'Assistente IA', icon: Bot },
   { id: 'family', label: 'Família', icon: Users },
@@ -105,31 +107,37 @@ export function Sidebar({
 
       {/* Mobile Bottom Navigation */}
       <nav
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#111827]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-8 h-14"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#111827]/95 backdrop-blur-md border-t border-slate-800 flex items-center overflow-x-auto h-14 px-1"
         aria-label="Navegação móvel"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
+          const shortLabel =
+            item.label === 'Movimentações'
+              ? 'Extrato'
+              : item.label === 'Assistente IA'
+              ? 'IA'
+              : item.label === 'Dashboard'
+              ? 'Início'
+              : item.label === 'Planejamento'
+              ? 'Plano'
+              : item.label === 'Categorias'
+              ? 'Categ.'
+              : item.label === 'Relatórios'
+              ? 'Relat.'
+              : item.label;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-0.5 ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors px-1.5 flex-1 min-w-[54px] shrink-0 ${
                 isActive ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-[44px]">
-                {item.label === 'Movimentações'
-                  ? 'Extrato'
-                  : item.label === 'Assistente IA'
-                  ? 'IA'
-                  : item.label === 'Dashboard'
-                  ? 'Início'
-                  : item.label}
-              </span>
+              <span className="truncate max-w-[52px]">{shortLabel}</span>
             </button>
           );
         })}

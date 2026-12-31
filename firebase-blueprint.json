@@ -96,6 +96,15 @@
           "type": "integer",
           "description": "Limite mensal opcional da categoria em centavos inteiros (0 quando sem limite)."
         },
+        "rolloverEnabled": {
+          "type": "boolean",
+          "description": "Quando ativo, sobra positiva do mês anterior acumula no teto do mês atual."
+        },
+        "spendingGroup": {
+          "type": "string",
+          "enum": ["auto", "essencial", "nao_essencial"],
+          "description": "Classificação manual opcional da categoria como essencial, extra (não essencial) ou automática."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -197,6 +206,23 @@
           "type": "boolean",
           "description": "Indica se o boleto já foi marcado como pago na aba Faturas."
         },
+        "spendingGroup": {
+          "type": "string",
+          "enum": ["auto", "essencial", "nao_essencial"],
+          "description": "Classificação manual opcional do lançamento como essencial, extra (não essencial) ou automática."
+        },
+        "walletId": { "type": "string", "maxLength": 128 },
+        "walletName": { "type": "string", "maxLength": 50 },
+        "isTransfer": { "type": "boolean" },
+        "originalCurrency": { "type": "string", "enum": ["BRL", "USD", "EUR"] },
+        "originalAmountCents": { "type": "integer" },
+        "hasReceipt": { "type": "boolean" },
+        "tags": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "maxLength": 24 },
+          "description": "Etiquetas livres para organização e relatórios (ex.: viagem, reforma)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -268,6 +294,14 @@
         "dayOfMonth": {
           "type": "integer",
           "description": "Dia do mês de vencimento ou lançamento (1 a 31)."
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["monthly", "weekly", "biweekly", "yearly"]
+        },
+        "targetMonth": {
+          "type": "integer",
+          "description": "Mês alvo (1 a 12) para recorrências anuais ou 0."
         },
         "active": {
           "type": "boolean"
@@ -402,6 +436,12 @@
         "cardName": {
           "type": "string",
           "maxLength": 50
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "maxLength": 24 },
+          "description": "Etiquetas aplicadas automaticamente junto com esta regra."
         },
         "createdAt": {
           "type": "string",
@@ -811,6 +851,153 @@
         }
       },
       "required": ["familyId", "senderUid", "authorName", "role", "content", "createdAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Carteira ou conta financeira do usuário (corrente, poupança, dinheiro, VR/VA ou investimento).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "kind": { "type": "string", "enum": ["checking", "savings", "cash", "voucher", "investment"] },
+        "balanceCents": { "type": "integer" },
+        "color": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "kind", "balanceCents", "color", "createdAt", "updatedAt"]
+    },
+    "DebtItem": {
+      "title": "DebtItem",
+      "description": "Dívida ou financiamento cadastrado para simulação Avalanche vs. Bola de Neve.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "balanceCents": { "type": "integer" },
+        "monthlyInterestPct": { "type": "number" },
+        "minPaymentCents": { "type": "integer" },
+        "dueDay": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "balanceCents", "monthlyInterestPct", "minPaymentCents", "dueDay", "createdAt", "updatedAt"]
+    },
+    "TransactionReceipt": {
+      "title": "TransactionReceipt",
+      "description": "Comprovante comprimido vinculado a um lançamento específico.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mimeType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 450000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fileName", "mimeType", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "FamilySharedGoal": {
+      "title": "FamilySharedGoal",
+      "description": "Meta financeira compartilhada pelo grupo familiar.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetCents": { "type": "integer" },
+        "currentCents": { "type": "integer" },
+        "deadline": { "type": "string", "maxLength": 10 },
+        "color": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "title", "targetCents", "currentCents", "deadline", "color", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "FamilySharedExpense": {
+      "title": "FamilySharedExpense",
+      "description": "Despesa da casa rateada entre membros da família.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amountCents": { "type": "integer" },
+        "paidByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "paidByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "settled": { "type": "boolean" },
+        "splitMode": { "type": "string", "enum": ["equal", "proportional"] },
+        "participantUids": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "description", "amountCents", "paidByUid", "paidByName", "date", "settled", "createdAt", "updatedAt"]
+    },
+    "AnnualProvision": {
+      "title": "AnnualProvision",
+      "description": "Provisão anual personalizada (ex.: IPVA, IPTU, material escolar) sincronizada na nuvem.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "annualAmountCents": { "type": "integer" },
+        "dueMonth": { "type": "integer" },
+        "notes": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "title", "annualAmountCents", "dueMonth", "createdAt", "updatedAt"]
+    },
+    "ClosingChecklistDoc": {
+      "title": "ClosingChecklistDoc",
+      "description": "Checklist manual de fechamento mensal sincronizado na nuvem.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "reviewedIssues": { "type": "boolean" },
+        "reviewedBudgets": { "type": "boolean" },
+        "savedSurplus": { "type": "boolean" },
+        "plannedNextMonth": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "monthKey", "reviewedIssues", "reviewedBudgets", "savedSurplus", "plannedNextMonth", "updatedAt"]
+    },
+    "InvestmentItem": {
+      "title": "InvestmentItem",
+      "description": "Ativo de investimento pessoal (Tesouro, CDB, ações, FIIs, fundos ou cripto).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "assetType": { "type": "string", "enum": ["tesouro", "cdb", "acoes", "fiis", "fundos", "crypto", "outros"] },
+        "institution": { "type": "string", "maxLength": 50 },
+        "investedCents": { "type": "integer" },
+        "currentCents": { "type": "integer" },
+        "expectedAnnualYieldPct": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "assetType", "investedCents", "currentCents", "expectedAnnualYieldPct", "createdAt", "updatedAt"]
+    },
+    "FamilyGoalContribution": {
+      "title": "FamilyGoalContribution",
+      "description": "Histórico imutável de contribuições em uma meta compartilhada da família.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "goalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amountCents": { "type": "integer" },
+        "note": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["familyId", "goalId", "memberUid", "memberName", "amountCents", "createdAt"]
     }
   },
   "firestore": {
@@ -873,6 +1060,42 @@
     "/families/{familyId}/assistantConversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/FamilyMessage" },
       "description": "Mensagens imutáveis do chat compartilhado da família."
+    },
+    "/users/{uid}/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "Carteiras e contas financeiras isoladas por usuário."
+    },
+    "/users/{uid}/debts/{debtId}": {
+      "schema": { "$ref": "#/entities/DebtItem" },
+      "description": "Dívidas e financiamentos isolados por usuário."
+    },
+    "/users/{uid}/receipts/{transactionId}": {
+      "schema": { "$ref": "#/entities/TransactionReceipt" },
+      "description": "Comprovantes de imagem comprimidos isolados por usuário."
+    },
+    "/families/{familyId}/sharedGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/FamilySharedGoal" },
+      "description": "Metas compartilhadas da casa."
+    },
+    "/families/{familyId}/sharedExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/FamilySharedExpense" },
+      "description": "Contas da casa divididas entre os membros da família."
+    },
+    "/users/{uid}/annualProvisions/{provisionId}": {
+      "schema": { "$ref": "#/entities/AnnualProvision" },
+      "description": "Provisões anuais personalizadas isoladas por usuário."
+    },
+    "/users/{uid}/closingChecklists/{monthKey}": {
+      "schema": { "$ref": "#/entities/ClosingChecklistDoc" },
+      "description": "Checklist manual de fechamento do mês isolado por usuário."
+    },
+    "/users/{uid}/investments/{investmentId}": {
+      "schema": { "$ref": "#/entities/InvestmentItem" },
+      "description": "Carteira simples de investimentos isolada por usuário."
+    },
+    "/families/{familyId}/sharedGoals/{goalId}/contributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/FamilyGoalContribution" },
+      "description": "Registro de aportes/resgates realizados em metas da família."
     }
   }
 }

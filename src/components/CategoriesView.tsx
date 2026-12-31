@@ -22,6 +22,7 @@ import {
   CreditCard,
   FinancialGoal,
   RecurringTransaction,
+  SpendingGroupPreference,
   Transaction,
   TransactionType,
 } from '../types/finance';
@@ -62,6 +63,8 @@ export function CategoriesView({
   const [type, setType] = useState<TransactionType>('expense');
   const [color, setColor] = useState(CATEGORY_COLOR_PRESETS[0]);
   const [budgetInput, setBudgetInput] = useState('');
+  const [rolloverEnabled, setRolloverEnabled] = useState(false);
+  const [spendingGroup, setSpendingGroup] = useState<SpendingGroupPreference>('auto');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -72,6 +75,7 @@ export function CategoriesView({
   const [ruleType, setRuleType] = useState<TransactionType>('expense');
   const [ruleCategoryId, setRuleCategoryId] = useState('');
   const [ruleCardId, setRuleCardId] = useState('');
+  const [ruleTagsInput, setRuleTagsInput] = useState('');
   const [savingRule, setSavingRule] = useState(false);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
@@ -89,7 +93,7 @@ export function CategoriesView({
   const currentMonthSpentByCategory = useMemo(() => {
     const map = new Map<string, number>();
     for (const tx of transactions) {
-      if (tx.isInvoicePayment) continue;
+      if (tx.isInvoicePayment || tx.isTransfer) continue;
       if (tx.type === 'expense' && tx.date.startsWith(currentMonthKey)) {
         map.set(tx.categoryId, (map.get(tx.categoryId) ?? 0) + tx.amountCents);
       }
@@ -111,6 +115,8 @@ export function CategoriesView({
     setType('expense');
     setColor(CATEGORY_COLOR_PRESETS[0]);
     setBudgetInput('');
+    setRolloverEnabled(false);
+    setSpendingGroup('auto');
     setErrorMsg(null);
   };
 
@@ -124,6 +130,8 @@ export function CategoriesView({
         ? formatCentsForInput(cat.monthlyLimitCents)
         : ''
     );
+    setRolloverEnabled(Boolean(cat.rolloverEnabled));
+    setSpendingGroup(cat.type === 'expense' ? cat.spendingGroup || 'auto' : 'auto');
     setErrorMsg(null);
   };
 
@@ -194,6 +202,8 @@ export function CategoriesView({
           type,
           color,
           monthlyLimitCents,
+          rolloverEnabled: type === 'expense' ? rolloverEnabled : false,
+          spendingGroup: type === 'expense' ? spendingGroup : 'auto',
         });
       } else {
         await createCategory(uid, {
@@ -201,6 +211,8 @@ export function CategoriesView({
           type,
           color,
           monthlyLimitCents,
+          rolloverEnabled: type === 'expense' ? rolloverEnabled : false,
+          spendingGroup: type === 'expense' ? spendingGroup : 'auto',
         });
       }
       resetForm();
@@ -260,6 +272,11 @@ export function CategoriesView({
     const chosenCard =
       ruleType === 'expense' && ruleCardId ? cards.find((c) => c.id === ruleCardId) : undefined;
 
+    const parsedTags = ruleTagsInput
+      .split(/[,;\s]+/)
+      .map((t) => t.trim().replace(/^#+/, '').toLowerCase().slice(0, 24))
+      .filter(Boolean);
+
     setSavingRule(true);
     try {
       await upsertCategoryRule(uid, categoryRules, {
@@ -269,9 +286,11 @@ export function CategoriesView({
         categoryName: targetCategory.name,
         cardId: chosenCard?.id || '',
         cardName: chosenCard?.name || '',
+        tags: parsedTags,
       });
       setRulePattern('');
       setRuleCardId('');
+      setRuleTagsInput('');
     } catch (err) {
       setRuleError(formatUserErrorMessage(err, 'Não foi possível salvar a regra automática.'));
     } finally {
@@ -345,6 +364,8 @@ export function CategoriesView({
                     <p className="text-sm font-medium text-slate-200 truncate">{cat.name}</p>
                     <p className="text-xs text-slate-500">
                       {cat.isDefault ? 'Categoria padrão' : 'Personalizada'}
+                      {cat.type === 'expense' && cat.spendingGroup === 'essencial' && ' · Essencial'}
+                      {cat.type === 'expense' && cat.spendingGroup === 'nao_essencial' && ' · Extra'}
                       {limitCents > 0 && (
                         <>
                           {' '}
@@ -352,6 +373,7 @@ export function CategoriesView({
                           <span className="font-mono-tabular text-slate-300">
                             {formatCurrencyBRL(limitCents)}
                           </span>
+                          {cat.rolloverEnabled ? ' · Acumula sobra' : ''}
                         </>
                       )}
                     </p>
@@ -483,7 +505,7 @@ export function CategoriesView({
       </div>
 
       {subView === 'goals' ? (
-        <GoalsPanel uid={uid} goals={goals} />
+        <GoalsPanel uid={uid} goals={goals} transactions={transactions} />
       ) : subView === 'rules' ? (
         <div className="space-y-6">
           <form
@@ -587,6 +609,19 @@ export function CategoriesView({
                 </button>
               </div>
             </div>
+
+            <div className="max-w-md">
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Tags automáticas (opcional, separadas por vírgula)
+              </label>
+              <input
+                type="text"
+                value={ruleTagsInput}
+                onChange={(e) => setRuleTagsInput(e.target.value)}
+                placeholder="Ex.: trabalho, reembolso, viagem"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-xs text-slate-100"
+              />
+            </div>
           </form>
 
           <div className="bg-[#111827] border border-slate-800/90 rounded-xl overflow-hidden">
@@ -622,6 +657,15 @@ export function CategoriesView({
                           <>
                             {' '}
                             · Cartão: <span className="text-slate-200">{rule.cardName}</span>
+                          </>
+                        )}
+                        {Array.isArray(rule.tags) && rule.tags.length > 0 && (
+                          <>
+                            {' '}
+                            ·{' '}
+                            <span className="font-mono text-sky-300">
+                              {rule.tags.map((t) => `#${t}`).join(' ')}
+                            </span>
                           </>
                         )}
                       </p>
@@ -692,12 +736,31 @@ export function CategoriesView({
                   onChange={(e) => {
                     const nextType = e.target.value as TransactionType;
                     setType(nextType);
-                    if (nextType === 'income') setBudgetInput('');
+                    if (nextType === 'income') {
+                      setBudgetInput('');
+                      setSpendingGroup('auto');
+                    }
                   }}
                   className="w-full px-3.5 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
                 >
                   <option value="expense">Despesa</option>
                   <option value="income">Receita</option>
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Classificação
+                </label>
+                <select
+                  disabled={type !== 'expense'}
+                  value={spendingGroup}
+                  onChange={(e) => setSpendingGroup(e.target.value as SpendingGroupPreference)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100 disabled:opacity-40"
+                >
+                  <option value="auto">Automático</option>
+                  <option value="essencial">Essencial</option>
+                  <option value="nao_essencial">Extra / cortável</option>
                 </select>
               </div>
 
@@ -717,26 +780,6 @@ export function CategoriesView({
               </div>
 
               <div className="md:col-span-2">
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">Cor</label>
-                <div className="flex flex-wrap gap-1.5 py-1">
-                  {CATEGORY_COLOR_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setColor(preset)}
-                      className={`w-6 h-6 rounded-md flex items-center justify-center border transition-transform ${
-                        color === preset ? 'border-white scale-110' : 'border-transparent'
-                      }`}
-                      style={{ backgroundColor: preset }}
-                      aria-label={`Selecionar cor ${preset}`}
-                    >
-                      {color === preset && <Check className="w-3 h-3 text-white" />}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="md:col-span-2">
                 <button
                   type="submit"
                   disabled={saving}
@@ -746,6 +789,36 @@ export function CategoriesView({
                   {saving ? 'Salvando...' : editingId ? 'Atualizar' : 'Adicionar'}
                 </button>
               </div>
+            </div>
+
+            {type === 'expense' && (
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={rolloverEnabled}
+                  onChange={(e) => setRolloverEnabled(e.target.checked)}
+                  className="rounded border-slate-700 bg-[#0B1120] text-blue-600"
+                />
+                <span>Acumular sobra do limite para o mês seguinte (rollover)</span>
+              </label>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-xs font-medium text-slate-400 mr-1">Cor:</span>
+              {CATEGORY_COLOR_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setColor(preset)}
+                  className={`w-6 h-6 rounded-md flex items-center justify-center border transition-transform ${
+                    color === preset ? 'border-white scale-110' : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: preset }}
+                  aria-label={`Selecionar cor ${preset}`}
+                >
+                  {color === preset && <Check className="w-3 h-3 text-white" />}
+                </button>
+              ))}
             </div>
           </form>
 

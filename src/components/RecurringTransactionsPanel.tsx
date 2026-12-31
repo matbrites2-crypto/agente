@@ -28,9 +28,22 @@ import {
 import {
   Category,
   CreditCard,
+  RecurringFrequency,
   RecurringTransaction,
   TransactionType,
 } from '../types/finance';
+
+const MONTH_NAMES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+const FREQ_LABELS: Record<RecurringFrequency, string> = {
+  monthly: 'Mensal',
+  weekly: 'Semanal',
+  biweekly: 'Quinzenal',
+  yearly: 'Anual',
+};
 
 interface RecurringTransactionsPanelProps {
   uid: string;
@@ -56,6 +69,8 @@ export function RecurringTransactionsPanel({
   const [categoryId, setCategoryId] = useState('');
   const [cardId, setCardId] = useState('');
   const [dayOfMonth, setDayOfMonth] = useState('5');
+  const [frequency, setFrequency] = useState<RecurringFrequency>('monthly');
+  const [targetMonth, setTargetMonth] = useState('1');
   const [notes, setNotes] = useState('');
   const [active, setActive] = useState(true);
 
@@ -111,6 +126,8 @@ export function RecurringTransactionsPanel({
     setCategoryId('');
     setCardId('');
     setDayOfMonth('5');
+    setFrequency('monthly');
+    setTargetMonth('1');
     setNotes('');
     setActive(true);
     setErrorMsg(null);
@@ -126,6 +143,8 @@ export function RecurringTransactionsPanel({
       item.type === 'expense' ? item.cardId || (item.isBoleto ? '__boleto__' : '') : ''
     );
     setDayOfMonth(String(item.dayOfMonth));
+    setFrequency(item.frequency || 'monthly');
+    setTargetMonth(String(item.targetMonth && item.targetMonth >= 1 ? item.targetMonth : 1));
     setNotes(item.notes || '');
     setActive(item.active);
     setErrorMsg(null);
@@ -180,6 +199,8 @@ export function RecurringTransactionsPanel({
           cardName: matchedCard?.name || '',
           isBoleto: isBoletoSelected,
           dayOfMonth: parsedDay,
+          frequency,
+          targetMonth: frequency === 'yearly' ? Number(targetMonth) || 1 : 0,
           active,
           notes: notes.trim(),
         });
@@ -195,6 +216,8 @@ export function RecurringTransactionsPanel({
           cardName: matchedCard?.name || '',
           isBoleto: isBoletoSelected,
           dayOfMonth: parsedDay,
+          frequency,
+          targetMonth: frequency === 'yearly' ? Number(targetMonth) || 1 : 0,
           active: true,
           notes: notes.trim(),
         });
@@ -444,7 +467,48 @@ export function RecurringTransactionsPanel({
             </div>
           )}
 
-          <div className={type === 'expense' ? 'md:col-span-6' : 'md:col-span-10'}>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">Frequência</label>
+            <select
+              value={frequency}
+              onChange={(e) => setFrequency(e.target.value as RecurringFrequency)}
+              className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+            >
+              <option value="monthly">Mensal</option>
+              <option value="weekly">Semanal</option>
+              <option value="biweekly">Quinzenal</option>
+              <option value="yearly">Anual</option>
+            </select>
+          </div>
+
+          {frequency === 'yearly' && (
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">Mês alvo</label>
+              <select
+                value={targetMonth}
+                onChange={(e) => setTargetMonth(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
+              >
+                {MONTH_NAMES.map((mName, idx) => (
+                  <option key={mName} value={idx + 1}>
+                    {mName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div
+            className={
+              type === 'expense'
+                ? frequency === 'yearly'
+                  ? 'md:col-span-2'
+                  : 'md:col-span-4'
+                : frequency === 'yearly'
+                ? 'md:col-span-6'
+                : 'md:col-span-8'
+            }
+          >
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
               Observação (opcional)
             </label>
@@ -453,7 +517,7 @@ export function RecurringTransactionsPanel({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               maxLength={300}
-              placeholder="Ex.: Débito automático ou assinatura mensal"
+              placeholder="Ex.: Débito automático ou assinatura"
               className="w-full px-3.5 py-2 rounded-lg bg-[#0B1120] border border-slate-800 focus:border-blue-500 focus:outline-none text-sm text-slate-100"
             />
           </div>
@@ -522,7 +586,13 @@ export function RecurringTransactionsPanel({
                       }`}
                     >
                       <td className="py-3 px-5 font-mono-tabular text-xs text-slate-300 whitespace-nowrap">
-                        Dia {String(item.dayOfMonth).padStart(2, '0')}
+                        <div>Dia {String(item.dayOfMonth).padStart(2, '0')}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {FREQ_LABELS[item.frequency || 'monthly']}
+                          {item.frequency === 'yearly' && item.targetMonth
+                            ? ` · ${MONTH_NAMES[(item.targetMonth - 1) % 12].slice(0, 3)}`
+                            : ''}
+                        </div>
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-medium text-slate-200">{item.description}</p>

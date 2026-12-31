@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   FileSpreadsheet,
@@ -18,6 +19,9 @@ import {
   X,
 } from 'lucide-react';
 import { SuggestedTransactionsPanel } from './SuggestedTransactionsPanel';
+import { CardReceiptLightbox } from './cards/CardReceiptLightbox';
+import { FutureCommitmentsPanel } from './FutureCommitmentsPanel';
+import { computeFutureBillCalendar } from '../lib/financialInsights';
 import {
   applyCategoryRulesToSuggestions,
   isBoletoTransaction,
@@ -49,6 +53,7 @@ import {
   createTransaction,
   deleteCard,
   deleteTransaction,
+  deleteTransactionsBatch,
   incrementAiDailyUsage,
   setTransactionsBoletoPaidBatch,
   updateCard,
@@ -58,6 +63,7 @@ import {
   Category,
   CategoryRule,
   CreditCard,
+  RecurringTransaction,
   SuggestedCard,
   SuggestedTransaction,
   Transaction,
@@ -73,6 +79,7 @@ interface CardsViewProps {
   transactions: Transaction[];
   categories: Category[];
   categoryRules?: CategoryRule[];
+  recurringTransactions?: RecurringTransaction[];
   selectedMonth: number;
   selectedYear: number;
   onChangeMonth: (month: number) => void;
@@ -121,6 +128,7 @@ export function CardsView({
   transactions,
   categories,
   categoryRules = [],
+  recurringTransactions = [],
   selectedMonth,
   selectedYear,
   onChangeMonth,
@@ -151,6 +159,7 @@ export function CardsView({
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [deletingCard, setDeletingCard] = useState(false);
   const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
+  const [receiptPreviewTx, setReceiptPreviewTx] = useState<Transaction | null>(null);
   const [deletingTx, setDeletingTx] = useState(false);
   const [txActionError, setTxActionError] = useState<string | null>(null);
   const [reconcilingInvoice, setReconcilingInvoice] = useState(false);
@@ -517,7 +526,21 @@ export function CardsView({
     });
   }, [isBoletosSelected, selectedCard, allBoletoExpenses, allCardExpenses, allInvoiceExpenses, periodScope, monthKey]);
 
-  // Upcoming 4 months future installments/boletos projection
+  // 6-month future commitments calendar + simulator data
+  const futureCalendar = useMemo(
+    () =>
+      computeFutureBillCalendar(
+        transactions,
+        cards,
+        recurringTransactions,
+        selectedMonth,
+        selectedYear,
+        6
+      ),
+    [transactions, cards, recurringTransactions, selectedMonth, selectedYear]
+  );
+
+  // Upcoming 4 months future installments/boletos projection (scoped to selected card or boletos)
   const upcomingMonths = useMemo(() => {
     const months: Array<{ key: string; label: string; totalCents: number; count: number }> = [];
     for (let offset = 1; offset <= 4; offset++) {
@@ -858,6 +881,25 @@ export function CardsView({
     } catch (err) {
       setTxActionError(
         formatUserErrorMessage(err, 'Não foi possível excluir o gasto do cartão.')
+      );
+    } finally {
+      setDeletingTx(false);
+    }
+  };
+
+  const handleDeleteInstallmentSeries = async (groupId: string) => {
+    const siblingIds = transactions
+      .filter((item) => item.installmentGroupId === groupId)
+      .map((item) => item.id);
+    if (siblingIds.length === 0) return;
+    setTxActionError(null);
+    setDeletingTx(true);
+    try {
+      await deleteTransactionsBatch(uid, siblingIds);
+      setConfirmDeleteTxId(null);
+    } catch (err) {
+      setTxActionError(
+        formatUserErrorMessage(err, 'Não foi possível excluir a série de parcelas.')
       );
     } finally {
       setDeletingTx(false);
@@ -2914,16 +2956,28 @@ export function CardsView({
                         <span>Em aberto: {formatCurrencyBRL(st.payableCents)}</span>
                         <span>Lim.: {formatCurrencyBRL(card.limitCents)}</span>
                       </p>
+                      {limitPct >= 80 && (
+                        <p className="text-[11px] text-amber-300 flex items-center gap-1 font-medium">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Limite em {limitPct}%</span>
+                        </p>
+                      )}
                       {st.futureTotalCents > 0 && (
                         <p className="text-[11px] text-blue-300 font-mono-tabular">
                           Futuras: {formatCurrencyBRL(st.futureTotalCents)}
+                        </p>
+                      )}
+                      {card.closingDay > 0 && (
+                        <p className="text-[10px] text-slate-400 font-mono-tabular">
+                          Fecha dia {card.closingDay} · Melhor compra: dia{' '}
+                          {card.closingDay >= 31 ? 1 : card.closingDay + 1}
                         </p>
                       )}
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-500 font-mono-tabular">
                       {card.closingDay > 0 || card.dueDay > 0
-                        ? `${card.closingDay > 0 ? `Fecha dia ${card.closingDay}` : ''}${
+                        ? `${card.closingDay > 0 ? `Fecha dia ${card.closingDay} (melhor dia: ${card.closingDay >= 31 ? 1 : card.closingDay + 1})` : ''}${
                             card.closingDay > 0 && card.dueDay > 0 ? ' · ' : ''
                           }${card.dueDay > 0 ? `Vence dia ${card.dueDay}` : ''}`
                         : `Em aberto: ${formatCurrencyBRL(st.payableCents)}`}
@@ -3266,43 +3320,42 @@ export function CardsView({
           </div>
         )}
 
-      {/* Projeção das Próximas Faturas (parcelas futuras & boletos futuros) */}
-      {upcomingMonths.some((m) => m.totalCents > 0) && (
-        <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-sm font-semibold text-slate-100">
-                Projeção das próximas faturas (
-                {selectedCard
-                  ? selectedCard.name
-                  : isBoletosSelected
-                  ? 'Boletos'
-                  : 'todas as faturas'}
-                )
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Parcelas e boletos já lançados para os próximos 4 meses
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {upcomingMonths.map((m) => (
-              <div
-                key={m.key}
-                className="p-3 rounded-lg bg-[#0B1120] border border-slate-800/80 space-y-1"
-              >
-                <p className="text-xs text-slate-400">{m.label}</p>
-                <p className="font-mono-tabular text-base font-semibold text-slate-100">
-                  {formatCurrencyBRL(m.totalCents)}
-                </p>
-                <p className="text-[11px] text-slate-500 font-mono-tabular">
-                  {m.count} {m.count === 1 ? 'lançamento' : 'lançamentos'}
+      {/* Calendário de 6 meses + Simulador "Cabe essa parcela?" */}
+      {!selectedCard && !isBoletosSelected ? (
+        <FutureCommitmentsPanel calendar={futureCalendar} cards={cards} />
+      ) : (
+        upcomingMonths.some((m) => m.totalCents > 0) && (
+          <div className="bg-[#111827] border border-slate-800/90 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-100">
+                  Projeção das próximas faturas (
+                  {selectedCard ? selectedCard.name : 'Boletos'})
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Parcelas e boletos já lançados para os próximos 4 meses
                 </p>
               </div>
-            ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {upcomingMonths.map((m) => (
+                <div
+                  key={m.key}
+                  className="p-3 rounded-lg bg-[#0B1120] border border-slate-800/80 space-y-1"
+                >
+                  <p className="text-xs text-slate-400">{m.label}</p>
+                  <p className="font-mono-tabular text-base font-semibold text-slate-100">
+                    {formatCurrencyBRL(m.totalCents)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono-tabular">
+                    {m.count} {m.count === 1 ? 'lançamento' : 'lançamentos'}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )
       )}
 
       {/* Category Breakdown */}
@@ -3565,15 +3618,25 @@ export function CardsView({
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap">
                         {confirmDeleteTxId === tx.id ? (
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-2">
                             <button
                               type="button"
                               disabled={deletingTx}
                               onClick={() => handleDeleteTx(tx.id)}
                               className="text-xs font-medium text-red-400 hover:text-red-300"
                             >
-                              Confirmar
+                              {tx.installmentGroupId ? 'Só esta' : 'Confirmar'}
                             </button>
+                            {tx.installmentGroupId && (
+                              <button
+                                type="button"
+                                disabled={deletingTx}
+                                onClick={() => handleDeleteInstallmentSeries(tx.installmentGroupId!)}
+                                className="text-xs font-medium text-amber-300 hover:text-amber-200 whitespace-nowrap"
+                              >
+                                Toda série ({transactions.filter((item) => item.installmentGroupId === tx.installmentGroupId).length})
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteTxId(null)}
@@ -3607,6 +3670,17 @@ export function CardsView({
                                   : 'Pagar'}
                               </button>
                             )}
+                            {tx.hasReceipt && (
+                              <button
+                                type="button"
+                                onClick={() => setReceiptPreviewTx(tx)}
+                                className="p-1.5 rounded-lg text-sky-400 hover:text-sky-300 hover:bg-slate-800 cursor-pointer"
+                                aria-label="Ver comprovante"
+                                title="Ver comprovante anexado"
+                              >
+                                <Paperclip className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onEditTransaction(tx)}
@@ -3634,6 +3708,12 @@ export function CardsView({
           </div>
         )}
       </div>
+
+      <CardReceiptLightbox
+        uid={uid}
+        transaction={receiptPreviewTx}
+        onClose={() => setReceiptPreviewTx(null)}
+      />
     </div>
   );
 }
